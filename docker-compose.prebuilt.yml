@@ -1,0 +1,54 @@
+# Deploy a locally-built image (scripts/deploy.sh) copied to your server over SSH (Coolify / Docker).
+# `pull_policy: never` makes Docker/Coolify use the local image without pulling from a registry.
+services:
+  web:
+    image: recomp:${RECOMP_IMAGE_TAG:?Set by scripts/deploy.sh (git commit of the image to run)}
+    pull_policy: never
+    expose:
+      - "3000"
+    environment:
+      RECOMP_URL: ${RECOMP_URL:?Public address, e.g. https://openrecomp.com}
+      # The login password as a scrypt hash: npm run hash-password. In Coolify, mark it "Is Literal" (it contains $),
+      # or write it with ':' instead of '$'.
+      APP_PASSWORD_HASH: ${APP_PASSWORD_HASH:?Set APP_PASSWORD_HASH (npm run hash-password)}
+      # Signs the session cookie. openssl rand -hex 32
+      RECOMP_SECRET: ${RECOMP_SECRET:?Set RECOMP_SECRET}
+      # Optional Bearer token for an external admin hub (/api/admin/status and /api/admin/sso). Empty = 404.
+      RECOMP_ADMIN_TOKEN: ${RECOMP_ADMIN_TOKEN:-}
+      RECOMP_HUB_SCHEMA: ${RECOMP_HUB_SCHEMA:-}
+      # Where the SQLite database and photos live (the volume below).
+      RECOMP_DATA_DIR: ${RECOMP_DATA_DIR:-/data}
+      # Bearer token for the MCP endpoint /api/mcp (AI assistants; docs/mcp.md). Empty = 404. openssl rand -hex 32
+      RECOMP_MCP_TOKEN: ${RECOMP_MCP_TOKEN:-}
+      # First start only: the owner account's sign-in name and email (editable later in Settings).
+      RECOMP_OWNER_USERNAME: ${RECOMP_OWNER_USERNAME:-admin}
+      RECOMP_OWNER_EMAIL: ${RECOMP_OWNER_EMAIL:-}
+      RECOMP_OWNER_DISPLAY_NAME: ${RECOMP_OWNER_DISPLAY_NAME:-}
+      # Nightmail for invite and password-reset emails (unset key: emails go to <data>/outbox/).
+      RECOMP_NIGHTMAIL_KEY: ${RECOMP_NIGHTMAIL_KEY:-}
+      RECOMP_MAIL_FROM: ${RECOMP_MAIL_FROM:-Open Recomp <noreply@example.com>}
+      RECOMP_MAIL_REPLY_TO: ${RECOMP_MAIL_REPLY_TO:-}
+      RECOMP_NIGHTMAIL_API: ${RECOMP_NIGHTMAIL_API:-https://nightmail.dev}
+      # Optional whsec_… secret for POST /webhooks/nightmail (unset: that address answers 404).
+      RECOMP_NIGHTMAIL_WEBHOOK_SECRET: ${RECOMP_NIGHTMAIL_WEBHOOK_SECRET:-}
+      # Your time zone: "today" for the hub and for MCP tools called without a date.
+      RECOMP_TZ: ${RECOMP_TZ:-Europe/Amsterdam}
+      # Open Food Facts account (username, not email) to add products a barcode scan didn't find. Empty = your library only.
+      RECOMP_OFF_USER: ${RECOMP_OFF_USER:-}
+      RECOMP_OFF_PASSWORD: ${RECOMP_OFF_PASSWORD:-}
+      # Language of the product names and label photos you add (en, nl, de…).
+      RECOMP_OFF_LANG: ${RECOMP_OFF_LANG:-en}
+      # Android TWA package & signing keys for /.well-known/assetlinks.json (comma-separated).
+      RECOMP_ANDROID_PACKAGE: ${RECOMP_ANDROID_PACKAGE:-}
+      RECOMP_ANDROID_CERT_SHA256: ${RECOMP_ANDROID_CERT_SHA256:-}
+      # Cloudflare sets this header and replaces any value sent by the client.
+      RECOMP_CLIENT_IP_HEADER: ${RECOMP_CLIENT_IP_HEADER:-cf-connecting-ip}
+      # Google Health API OAuth (Fitbit Air sync). Empty = Google Health connect stays off.
+      RECOMP_GOOGLE_HEALTH_CLIENT_ID: ${RECOMP_GOOGLE_HEALTH_CLIENT_ID:-}
+      RECOMP_GOOGLE_HEALTH_CLIENT_SECRET: ${RECOMP_GOOGLE_HEALTH_CLIENT_SECRET:-}
+    volumes:
+      - recomp-data:/data
+    restart: unless-stopped
+
+volumes:
+  recomp-data:

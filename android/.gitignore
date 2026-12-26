@@ -1,0 +1,10 @@
+.gradle/
+build/
+app/build/
+local.properties
+twa.properties
+# signing: the release key and its passwords never go in git (see docs/android.md)
+keystore.properties
+*.jks
+*.keystore
+*.apk

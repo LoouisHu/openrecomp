@@ -1,0 +1,52 @@
+# Self-hosting Recomp anywhere with Docker: `docker compose up -d --build`, then open http://localhost:3070.
+# Put the values in a .env file next to this one (never commit it). In .env files, write the password hash
+# with ':' instead of '$' (both work), or escape each '$' as '$$'.
+services:
+  web:
+    build:
+      context: .
+      args:
+        RECOMP_BUILD: ${RECOMP_BUILD:-local}
+    ports:
+      - "${RECOMP_PORT:-3070}:3000"
+    environment:
+      # Where people open the app (used for one-click login links from the admin hub).
+      RECOMP_URL: ${RECOMP_URL:-http://localhost:3070}
+      # npm run hash-password
+      APP_PASSWORD_HASH: ${APP_PASSWORD_HASH:?Set APP_PASSWORD_HASH (npm run hash-password)}
+      # Signs the session cookie. openssl rand -hex 32
+      RECOMP_SECRET: ${RECOMP_SECRET:?Set RECOMP_SECRET (openssl rand -hex 32)}
+      # Optional Bearer token for an external admin hub (/api/admin/*). Empty = those addresses answer 404.
+      RECOMP_ADMIN_TOKEN: ${RECOMP_ADMIN_TOKEN:-}
+      RECOMP_HUB_SCHEMA: ${RECOMP_HUB_SCHEMA:-}
+      # Header your proxy sets with the visitor's address (e.g. cf-connecting-ip behind Cloudflare). Empty = the socket address.
+      RECOMP_CLIENT_IP_HEADER: ${RECOMP_CLIENT_IP_HEADER:-}
+      # Bearer token for the MCP endpoint /api/mcp (AI assistants; docs/mcp.md). Empty = 404. openssl rand -hex 32
+      RECOMP_MCP_TOKEN: ${RECOMP_MCP_TOKEN:-}
+      # First start only: the owner account's sign-in name and email (editable later in Settings).
+      RECOMP_OWNER_USERNAME: ${RECOMP_OWNER_USERNAME:-admin}
+      RECOMP_OWNER_EMAIL: ${RECOMP_OWNER_EMAIL:-}
+      RECOMP_OWNER_DISPLAY_NAME: ${RECOMP_OWNER_DISPLAY_NAME:-}
+      # Nightmail for invite and password-reset emails (unset key: emails go to <data>/outbox/).
+      RECOMP_NIGHTMAIL_KEY: ${RECOMP_NIGHTMAIL_KEY:-}
+      RECOMP_MAIL_FROM: ${RECOMP_MAIL_FROM:-Open Recomp <noreply@example.com>}
+      RECOMP_MAIL_REPLY_TO: ${RECOMP_MAIL_REPLY_TO:-}
+      RECOMP_NIGHTMAIL_API: ${RECOMP_NIGHTMAIL_API:-https://nightmail.dev}
+      # Optional whsec_… secret for POST /webhooks/nightmail (unset: that address answers 404).
+      RECOMP_NIGHTMAIL_WEBHOOK_SECRET: ${RECOMP_NIGHTMAIL_WEBHOOK_SECRET:-}
+      # Your time zone: "today" for the hub and for MCP tools called without a date.
+      RECOMP_TZ: ${RECOMP_TZ:-Europe/Amsterdam}
+      # Open Food Facts account (username, not email) to add products a barcode scan didn't find. Empty = your library only.
+      RECOMP_OFF_USER: ${RECOMP_OFF_USER:-}
+      RECOMP_OFF_PASSWORD: ${RECOMP_OFF_PASSWORD:-}
+      # Language of the product names and label photos you add (en, nl, de…).
+      RECOMP_OFF_LANG: ${RECOMP_OFF_LANG:-en}
+      # Optional Android TWA Digital Asset Links (/.well-known/assetlinks.json).
+      RECOMP_ANDROID_PACKAGE: ${RECOMP_ANDROID_PACKAGE:-}
+      RECOMP_ANDROID_CERT_SHA256: ${RECOMP_ANDROID_CERT_SHA256:-}
+      # Google Health API OAuth (Fitbit Air sync). Empty = Google Health connect stays off.
+      RECOMP_GOOGLE_HEALTH_CLIENT_ID: ${RECOMP_GOOGLE_HEALTH_CLIENT_ID:-}
+      RECOMP_GOOGLE_HEALTH_CLIENT_SECRET: ${RECOMP_GOOGLE_HEALTH_CLIENT_SECRET:-}
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

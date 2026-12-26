@@ -1,0 +1,603 @@
+/**
+ * /workouts: the Gym hub. Resume or start the next alternating workout, manage templates (exercises, order,
+ * rep ranges, rest, increments) and look back at recent sessions.
+ */
+import { addDays, del, get, patch, post } from '../api.js';
+import { buildQuery, busy, card, confirmTap, dateDay, empty, exerciseGuide, field, fmt, h, icon, numVal, openSheet, plural, relDay, toast, unitInput } from '../dom.js';
+import { loadGym, startWorkout } from '../gym-store.js';
+import { balanceCard, muscleStrip } from '../muscles.js';
+import { openTrend, strengthCard } from '../strength.js';
+
+const openTemplates = new Set(); // template ids expanded (kept across re-renders)
+const openExercises = new Set(); // exercise ids expanded in their template
+let editing = null; // exercise id with its edit form open
+let adding = null; // template id with its add-exercise form open
+let renaming = null; // template id with its rename form open
+
+const w = (n) => (n == null ? 'BW' : fmt(n, 2));
+const setsText = (sets) => sets.filter((x) => !x.isWarmup).map((x) => `${w(x.weightKg)}×${x.reps ?? '—'}`).join(', ');
+
+export default async function render(ctx) {
+  let data = await loadGym(ctx.today);
+
+  async function reload() {
+    data = await loadGym(ctx.today);
+    draw();
+  }
+
+  /** Start a template's workout, or an empty one. Works without signal. */
+  async function start(templateId, btn) {
+    await busy(btn, async () => {
+      const w = await startWorkout(ctx.today, templateId);
+      if (w.resumed) toast(`${w.name} is already in progress`, { type: 'warn' });
+      else toast(`${w.name} started. Let's go!`);
+      ctx.navigate(`/workout/${w.id}`);
+    });
+  }
+
+  /** A workout that was done but not logged: pick the day, then fill it in like any other. */
+  function addEarlier() {
+    const on = h('input', { type: 'date', required: true, max: ctx.today, value: addDays(ctx.today, -1) });
+    const which = h('select', {}, data.templates.filter((t) => t.active).map((t) => h('option', { value: t.id, selected: t.id === data.next?.templateId }, t.name)), h('option', { value: '' }, 'Something else (empty)'));
+    const go = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, 'Fill it in');
+    const sheet = openSheet('Add a workout you forgot', (close) =>
+      h(
+        'form',
+        {
+          class: 'stack',
+          onsubmit: (e) => {
+            e.preventDefault();
+            busy(go, async () => {
+              const day = on.value;
+              const w = await startWorkout(ctx.today, which.value ? Number(which.value) : null, day);
+              close();
+              toast(w.resumed ? `${w.name} is already in progress` : `${w.name} for ${dateDay(day)}: tick what you did`, w.resumed ? { type: 'warn' } : {});
+              ctx.navigate(`/workout/${w.id}`);
+            });
+          },
+        },
+        field('Day', on),
+        field('Workout', which, 'It opens with your usual weights. Change what was different and tick the sets you did.'),
+        go,
+      ),
+    );
+    ctx.onCleanup(() => sheet.close.force());
+  }
+
+  /* ---------------- top: resume / next up ---------------- */
+  function weekRow() {
+    const { done, goal } = data.week;
+    return h(
+      'div',
+      { class: 'row gy-week' },
+      h('div', { class: 'week-dots', 'aria-hidden': 'true' }, Array.from({ length: Math.max(goal, done) }, (_, i) => h('i', { class: { on: i < done } }))),
+      h('span', { class: 'small muted num' }, `${done} / ${goal} this week`),
+    );
+  }
+
+  function resumeCard() {
+    const a = data.activeSession;
+    const sets = a.exercises.flatMap((e) => e.sets);
+    const done = sets.filter((x) => x.completed).length;
+    return h(
+      'section',
+      { class: 'card accent-protein gy-resume' },
+      h(
+        'div',
+        { class: 'workout-next' },
+        h('div', { class: 'workout-badge active' }, a.session.templateCode || '+'),
+        h('div', { class: 'grow' }, h('div', { class: 'card-title c-protein' }, 'In progress'), h('div', { class: 'gy-big' }, a.session.templateName), h('div', { class: 'small muted num' }, `${done} / ${sets.length} sets done · ${relDay(a.session.sessionDate, ctx.today)}`)),
+      ),
+      h('a', { class: 'btn btn-primary btn-lg btn-block mt-2', href: `/workout/${a.session.id}` }, icon('play'), 'Resume active workout'),
+    );
+  }
+
+  function nextCard() {
+    const n = data.next;
+    if (!n) {
+      return card({ title: 'Next up' }, empty('gym', 'No active templates', 'Create a template below, or start an empty workout.', emptyStartBtn()));
+    }
+    const t = data.templates.find((x) => x.id === n.templateId);
+    const ready = t ? t.exercises.filter((e) => e.readyToProgress).length : 0;
+    const startBtn = h('button', { type: 'button', class: 'btn btn-primary btn-lg btn-block' }, icon('play'), `Start ${n.name}`);
+    startBtn.addEventListener('click', () => start(n.templateId, startBtn));
+    const others = data.templates.filter((x) => x.active && x.id !== n.templateId);
+    return h(
+      'section',
+      { class: 'card accent-kcal gy-next' },
+      h('div', { class: 'card-head' }, h('h2', {}, 'Next up'), h('span', { class: 'spacer' }), weekRow()),
+      h(
+        'div',
+        { class: 'workout-next' },
+        h('div', { class: 'workout-badge' }, n.code),
+        h(
+          'div',
+          { class: 'grow' },
+          h('div', { class: 'gy-big' }, n.name),
+          h('div', { class: 'small muted' }, plural(n.exerciseCount, 'exercise')),
+          ready ? h('span', { class: 'badge protein mt-1' }, icon('trendUp'), `${ready} ready to progress`) : null,
+        ),
+      ),
+      h('div', { class: 'mt-2' }, startBtn),
+      t?.exercises.length ? h('div', { class: 'gy-plan' }, t.exercises.map(planRow)) : null,
+      h(
+        'div',
+        { class: 'chips mt-2' },
+        others.map((o) => {
+          const b = h('button', { type: 'button', class: 'chip' }, icon('play'), `Start ${o.name} instead`);
+          b.addEventListener('click', () => start(o.id, b));
+          return b;
+        }),
+        emptyStartBtn(),
+        h('button', { type: 'button', class: 'chip chip-add', onclick: addEarlier }, icon('calendar'), 'Forgot one?'),
+      ),
+    );
+  }
+
+  /* What today asks for: the exercise and the weight to use. Tap for last time, muscles, video and how-to. */
+  function planRow(ex) {
+    const kg = ex.progression?.suggestedWeightKg;
+    return h(
+      'button',
+      { type: 'button', class: ['gy-plan-row', ex.readyToProgress && 'ready'], onclick: () => openSheet(ex.name, h('div', { class: 'stack' }, exerciseFacts(ex), h('button', { type: 'button', class: 'btn btn-outline', onclick: () => openTrend(ex.name) }, icon('chart'), 'Strength trend'))) },
+      h('span', { class: 'gy-plan-name' }, ex.name),
+      h('span', { class: 'gy-plan-reps num' }, `${ex.targetSets} × ${ex.repMin}–${ex.repMax}`),
+      h('span', { class: 'gy-plan-kg num' }, ex.readyToProgress && icon('arrowUp'), kg != null ? `${fmt(kg, 2)} kg` : ex.previous ? 'BW' : 'new', ex.readyToProgress && h('span', { class: 'sr-only' }, ' (more than last time)')),
+    );
+  }
+
+  /** Last time, the hint for next time, muscles, video and how-to of a template exercise. */
+  function exerciseFacts(ex) {
+    const prev = ex.previous;
+    return [
+      h(
+        'div',
+        {},
+        h('div', { class: 'small muted num' }, `${ex.targetSets} × ${ex.repMin}–${ex.repMax} · ${ex.restSeconds}s rest · +${fmt(ex.progression?.incrementKg, 2)} kg`),
+        prev ? h('div', { class: 'small num gy-prev' }, h('span', { class: 'faint' }, `Last ${dateDay(prev.date)}: `), setsText(prev.sets) || '—') : null,
+        ex.progression?.hint && h('div', { class: ['tiny', ex.readyToProgress ? 'c-protein' : 'faint'] }, ex.progression.hint),
+        ex.notes && h('div', { class: 'tiny faint' }, ex.notes),
+      ),
+      muscleStrip(ex.name),
+      exerciseGuide(ex),
+    ];
+  }
+
+  function emptyStartBtn() {
+    const b = h('button', { type: 'button', class: 'chip chip-add' }, icon('plus'), 'Empty workout');
+    b.addEventListener('click', () => start(null, b));
+    return b;
+  }
+
+  /* ---------------- templates ---------------- */
+  function exerciseForm(t, ex) {
+    const name = h('input', { type: 'text', value: ex?.name ?? '', required: true, maxlength: 80, placeholder: 'Exercise name', autocomplete: 'off' });
+    const sets = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 10, step: 1, value: ex?.targetSets ?? 3 });
+    const repMin = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 100, step: 1, value: ex?.repMin ?? 8 });
+    const repMax = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 100, step: 1, value: ex?.repMax ?? 12 });
+    const rest = unitInput('s', { inputmode: 'numeric', min: 0, max: 900, step: 15, value: ex?.restSeconds ?? 90 });
+    const inc = unitInput('kg', { min: 0.25, max: 40, value: ex?.incrementKg ?? '', placeholder: ex ? `auto (${fmt(ex.progression?.incrementKg, 2)})` : 'auto' });
+    const notes = h('input', { type: 'text', value: ex?.notes ?? '', maxlength: 300, placeholder: 'Seat height, grip, cues…' });
+    const video = h('input', { type: 'url', inputmode: 'url', value: ex?.videoUrl ?? '', maxlength: 500, placeholder: 'Paste a YouTube link', autocomplete: 'off' });
+    const howTo = h('textarea', { rows: 4, maxlength: 2000, placeholder: 'One step per line', value: ex?.howTo ?? '' });
+    const save = h('button', { type: 'submit', class: 'btn btn-primary' }, icon('check'), ex ? 'Save' : 'Add exercise');
+    const cancel = h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-ghost',
+        onclick: () => {
+          editing = null;
+          adding = null;
+          draw();
+        },
+      },
+      'Cancel',
+    );
+    return h(
+      'form',
+      {
+        class: 'gy-ex-form stack',
+        onsubmit: (e) => {
+          e.preventDefault();
+          const body = {
+            name: name.value.trim(),
+            targetSets: numVal(sets),
+            repMin: numVal(repMin),
+            repMax: numVal(repMax),
+            restSeconds: numVal(rest.input) ?? 90,
+            notes: notes.value.trim(),
+            videoUrl: video.value.trim(),
+            howTo: howTo.value.trim(),
+          };
+          const incV = numVal(inc.input);
+          if (ex) body.incrementKg = incV;
+          else if (incV != null) body.incrementKg = incV;
+          busy(save, async () => {
+            if (ex) await patch(`/api/workouts/exercises/${ex.id}`, body);
+            else await post(`/api/workouts/templates/${t.id}/exercises`, body);
+            toast(ex ? (ex.name !== body.name ? `Swapped to ${body.name}` : 'Exercise saved') : `${body.name} added to ${t.name}`);
+            editing = null;
+            adding = null;
+            await reload();
+          });
+        },
+      },
+      field(ex ? 'Name (rename to swap the exercise)' : 'Name', name),
+      h('div', { class: 'form-grid g4' }, field('Sets', sets), field('Rep min', repMin), field('Rep max', repMax), field('Rest', rest)),
+      h('div', { class: 'form-grid' }, field('Increment', inc, 'Empty = +2.5 kg upper, +5 kg legs'), field('Notes', notes)),
+      field('Video link', video),
+      field('How to', howTo, 'Setup and execution, one step per line'),
+      h('div', { class: 'form-actions' }, cancel, save),
+    );
+  }
+
+  function exerciseItem(t, ex, idx) {
+    const ids = t.exercises.map((e) => e.id);
+    const move = (dir) => async (e) => {
+      const order = [...ids];
+      const j = idx + dir;
+      [order[idx], order[j]] = [order[j], order[idx]];
+      await busy(e.currentTarget, async () => {
+        await patch(`/api/workouts/templates/${t.id}`, { exerciseOrder: order });
+        await reload();
+      });
+    };
+    const open = openExercises.has(ex.id) || editing === ex.id;
+    const kg = ex.progression?.suggestedWeightKg;
+    const head = h(
+      'button',
+      {
+        type: 'button',
+        class: 'gy-tex-head',
+        'aria-expanded': String(open),
+        onclick: () => {
+          if (open) {
+            openExercises.delete(ex.id);
+            if (editing === ex.id) editing = null;
+          } else openExercises.add(ex.id);
+          draw();
+        },
+      },
+      h('span', { class: 'grow' }, h('strong', {}, ex.name), h('span', { class: 'small muted num gy-tex-sub' }, `${ex.targetSets} × ${ex.repMin}–${ex.repMax}`, kg != null && ` · ${fmt(kg, 2)} kg`)),
+      ex.readyToProgress && h('span', { class: 'badge protein' }, icon('trendUp'), 'Ready'),
+      icon(open ? 'chevronUp' : 'chevronDown', 'gy-chev'),
+    );
+    if (!open) return h('div', { class: ['gy-tex', ex.readyToProgress && 'ready'] }, head);
+    return h(
+      'div',
+      { class: ['gy-tex open', ex.readyToProgress && 'ready'] },
+      head,
+      exerciseFacts(ex),
+      h(
+        'div',
+        { class: 'gy-tex-actions' },
+        h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: () => openTrend(ex.name) }, icon('chart'), 'Trend'),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-outline btn-sm',
+            onclick: () => {
+              editing = editing === ex.id ? null : ex.id;
+              adding = null;
+              draw();
+            },
+          },
+          icon('edit'),
+          'Edit',
+        ),
+        h('span', { class: 'spacer' }),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm btn-icon', 'aria-label': `Move ${ex.name} up`, disabled: idx === 0, onclick: move(-1) }, icon('chevronUp')),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm btn-icon', 'aria-label': `Move ${ex.name} down`, disabled: idx === ids.length - 1, onclick: move(1) }, icon('chevronDown')),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-ghost btn-sm btn-icon gy-danger-icon',
+            'aria-label': `Delete ${ex.name}`,
+            onclick: confirmTap(async () => {
+              await del(`/api/workouts/exercises/${ex.id}`);
+              toast(`${ex.name} removed`, { type: 'info' });
+              await reload();
+            }, 'Del?'),
+          },
+          icon('trash'),
+        ),
+      ),
+      editing === ex.id && exerciseForm(t, ex),
+    );
+  }
+
+  function renameForm(t) {
+    const code = h('input', { type: 'text', value: t.code, maxlength: 12, required: true, autocomplete: 'off' });
+    const name = h('input', { type: 'text', value: t.name, maxlength: 80, required: true, autocomplete: 'off' });
+    const save = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Save');
+    return h(
+      'form',
+      {
+        class: 'gy-ex-form stack',
+        onsubmit: (e) => {
+          e.preventDefault();
+          busy(save, async () => {
+            await patch(`/api/workouts/templates/${t.id}`, { code: code.value.trim(), name: name.value.trim() });
+            renaming = null;
+            toast('Template saved');
+            await reload();
+          });
+        },
+      },
+      h('div', { class: 'form-grid' }, field('Code', code), field('Name', name)),
+      h(
+        'div',
+        { class: 'form-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-danger',
+            onclick: confirmTap(async () => {
+              await del(`/api/workouts/templates/${t.id}`);
+              renaming = null;
+              toast(`${t.name} deleted`, { type: 'info' });
+              await reload();
+            }, 'Delete template?'),
+          },
+          icon('trash'),
+          'Delete',
+        ),
+        h('span', { class: 'spacer' }),
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-ghost',
+            onclick: () => {
+              renaming = null;
+              draw();
+            },
+          },
+          'Cancel',
+        ),
+        save,
+      ),
+    );
+  }
+
+  function templateCard(t) {
+    const open = openTemplates.has(t.id);
+    const ready = t.exercises.filter((e) => e.readyToProgress).length;
+    const isNext = data.next?.templateId === t.id;
+    const toggle = () => {
+      if (open) openTemplates.delete(t.id);
+      else openTemplates.add(t.id);
+      draw();
+    };
+    const head = h(
+      'button',
+      { type: 'button', class: 'gy-tpl-head', 'aria-expanded': String(open), onclick: toggle },
+      h('div', { class: ['workout-badge', 'gy-badge-sm'] }, t.code),
+      h(
+        'div',
+        { class: 'grow' },
+        h('div', { class: 'row wrap' }, h('strong', {}, t.name), isNext && h('span', { class: 'badge kcal' }, 'Next'), !t.active && h('span', { class: 'badge' }, 'Inactive')),
+        h('div', { class: 'small muted' }, plural(t.exercises.length, 'exercise'), ready ? h('span', { class: 'c-protein' }, ` · ${ready} ready to progress`) : null),
+      ),
+      icon(open ? 'chevronUp' : 'chevronDown', 'gy-chev'),
+    );
+    if (!open) return h('section', { class: 'card gy-tpl' }, head);
+
+    const startBtn = h('button', { type: 'button', class: 'btn btn-sm' }, icon('play'), 'Start');
+    startBtn.addEventListener('click', () => start(t.id, startBtn));
+    return h(
+      'section',
+      { class: 'card gy-tpl open' },
+      head,
+      renaming === t.id ? renameForm(t) : null,
+      h('div', { class: 'gy-tex-list' }, t.exercises.length ? t.exercises.map((ex, i) => exerciseItem(t, ex, i)) : h('p', { class: 'small muted' }, 'No exercises yet.')),
+      adding === t.id
+        ? exerciseForm(t, null)
+        : h(
+            'div',
+            { class: 'card-foot' },
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn-outline btn-sm',
+                onclick: () => {
+                  adding = t.id;
+                  editing = null;
+                  draw();
+                },
+              },
+              icon('plus'),
+              'Add exercise',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'btn btn-ghost btn-sm',
+                onclick: () => {
+                  renaming = renaming === t.id ? null : t.id;
+                  draw();
+                },
+              },
+              icon('edit'),
+              'Rename',
+            ),
+            h('span', { class: 'spacer' }),
+            !data.activeSession && startBtn,
+          ),
+    );
+  }
+
+  let newTemplateOpen = false;
+  function newTemplate() {
+    if (!newTemplateOpen) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-outline btn-block',
+          onclick: () => {
+            newTemplateOpen = true;
+            draw();
+          },
+        },
+        icon('plus'),
+        'New template',
+      );
+    }
+    const used = new Set(data.templates.map((t) => t.code.toUpperCase()));
+    const suggestion = 'CDEFGHIJ'.split('').find((c) => !used.has(c)) ?? '';
+    const code = h('input', { type: 'text', value: suggestion, maxlength: 12, required: true, autocomplete: 'off' });
+    const name = h('input', { type: 'text', placeholder: `Workout ${suggestion}`, maxlength: 80, autocomplete: 'off' });
+    const save = h('button', { type: 'submit', class: 'btn btn-primary' }, 'Create');
+    return card(
+      { title: 'New template' },
+      h(
+        'form',
+        {
+          class: 'stack',
+          onsubmit: (e) => {
+            e.preventDefault();
+            busy(save, async () => {
+              const t = await post('/api/workouts/templates', { code: code.value.trim(), name: name.value.trim() || undefined });
+              newTemplateOpen = false;
+              openTemplates.add(t.id);
+              adding = t.id;
+              toast(`${t.name} created. Add its exercises.`);
+              await reload();
+            });
+          },
+        },
+        h('div', { class: 'form-grid' }, field('Code', code), field('Name', name)),
+        h(
+          'div',
+          { class: 'form-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-ghost',
+              onclick: () => {
+                newTemplateOpen = false;
+                draw();
+              },
+            },
+            'Cancel',
+          ),
+          save,
+        ),
+      ),
+    );
+  }
+
+  /* ---------------- history ---------------- */
+  const expanded = new Map(); // session id → detail element
+  let shown = 5;
+  /* First what is already here, then everything from the server. */
+  function moreWorkouts() {
+    const older = shown >= data.history.length && data.history.length === 20;
+    if (shown >= data.history.length && !older) return null;
+    const btn = h('button', { type: 'button', class: 'btn btn-ghost btn-sm btn-block mt-1' }, 'Show older workouts', icon('chevronDown'));
+    btn.addEventListener('click', () =>
+      busy(btn, async () => {
+        if (older) data.history = (await get('/api/workouts/history?limit=200')).history;
+        shown = older ? 200 : 20;
+        const list = historyCard();
+        btn.closest('.gy-recent').replaceWith(list);
+      }),
+    );
+    return btn;
+  }
+  function historyCard() {
+    if (!data.history.length) return card({ title: 'Recent workouts' }, empty('calendar', 'No completed workouts yet', 'Finished sessions show up here with sets, volume and cardio.'));
+    return card(
+      { title: 'Recent workouts', class: 'gy-recent' },
+      h(
+        'div',
+        { class: 'list' },
+        data.history.slice(0, shown).map((s) => {
+          const body = h('div', { class: 'gy-hist-body', hidden: true });
+          const chev = icon('chevronDown', 'gy-chev');
+          const row = h(
+            'button',
+            { type: 'button', class: 'gy-hist-row', 'aria-expanded': 'false' },
+            h('div', { class: 'workout-badge gy-badge-sm' }, s.templateCode || '+'),
+            h('div', { class: 'li-main' }, h('div', { class: 'li-title' }, s.templateName), h('div', { class: 'li-sub' }, `${relDay(s.sessionDate, ctx.today)} · ${plural(s.workingSets, 'set')} · ${fmt(s.volumeKg)} kg${s.cardioMin ? ` · ${fmt(s.cardioMin)} min cardio` : ''}`)),
+            chev,
+          );
+          row.addEventListener('click', async () => {
+            const open = body.hidden;
+            body.hidden = !open;
+            row.setAttribute('aria-expanded', String(open));
+            if (!open || expanded.has(s.id)) return;
+            expanded.set(s.id, true);
+            body.replaceChildren(h('div', { class: 'small muted' }, 'Loading…'));
+            try {
+              const dd = await get(`/api/workouts/sessions/${s.id}`);
+              body.replaceChildren(
+                ...dd.exercises
+                  .filter((ex) => ex.sets.some((x) => x.completed))
+                  .map((ex) => {
+                    const done = ex.sets.filter((x) => x.completed);
+                    return h('div', { class: 'gy-hist-ex' }, h('div', { class: 'small strong' }, ex.name), h('div', { class: 'small muted num' }, done.map((x) => `${x.isWarmup ? 'W ' : ''}${w(x.weightKg)}×${x.reps ?? '—'}`).join(', ')));
+                  }),
+                ...dd.cardio.map((c) => h('div', { class: 'small muted' }, `${c.phase === 'warmup' ? 'Warm-up' : 'Cardio'}: ${c.modality === 'stationary_bike' ? 'bike' : 'incline treadmill'} ${fmt(c.durationMin, 1)} min`)),
+                ...(dd.session.notes ? [h('p', { class: 'small faint' }, dd.session.notes)] : []),
+                h('a', { class: 'btn btn-sm btn-outline mt-1', href: `/workout/${s.id}` }, 'Open'),
+              );
+            } catch (err) {
+              expanded.delete(s.id);
+              body.replaceChildren(h('div', { class: 'small c-danger' }, err.message));
+            }
+          });
+          return h('div', { class: 'gy-hist' }, row, body);
+        }),
+      ),
+      moreWorkouts(),
+    );
+  }
+
+  /* ---------------- page ---------------- */
+  /* Film yourself (form checks, progress clips): only a small corner preview, or none, while recording. */
+  let filmSheet = null;
+  ctx.onCleanup(() => filmSheet?.close.force());
+  function videoCard() {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') return null;
+    return h(
+      'button',
+      {
+        class: 'card gy-video',
+        type: 'button',
+        onclick: async () => {
+          const m = await import(`../recorder.js${buildQuery()}`);
+          filmSheet = m.openVideoRecorder({ title: 'Record video', name: 'gym' });
+          filmSheet?.dialog.addEventListener('close', () => (filmSheet = null));
+        },
+      },
+      icon('video'),
+      h('span', { class: 'grow' }, h('strong', {}, 'Record a video'), h('span', { class: 'small muted' }, 'Stays on your phone')),
+      icon('chevronRight', 'gy-chev'),
+    );
+  }
+
+  function draw() {
+    expanded.clear();
+    ctx.root.replaceChildren(...[
+      h('div', { class: 'page-head' }, h('h1', {}, 'Gym'), h('span', { class: 'spacer' }), data.activeSession ? weekRow() : null),
+      data.fromPhone && h('p', { class: 'small muted gy-kept', role: 'status' }, icon('info'), 'No signal: this is what this phone last knew.'),
+      h(
+        'div',
+        { class: 'grid-2' },
+        h('div', { class: 'col' }, data.activeSession ? resumeCard() : nextCard(), videoCard(), strengthCard(data.strength)),
+        h('div', { class: 'col' }, historyCard(), balanceCard(data.recentSets), h('div', { class: 'section-label' }, 'Templates'), data.templates.map(templateCard), newTemplate()),
+      ),
+    ].filter(Boolean));
+  }
+
+  draw();
+}

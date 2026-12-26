@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- appName, hostName, launchUrl, webManifestUrl and assetStatements are generated in app/build.gradle.kts -->
+</resources>

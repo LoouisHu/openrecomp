@@ -1,0 +1,10 @@
+.git
+node_modules
+test
+docs
+scripts
+data
+.deploy.env
+.env
+*.md
+android

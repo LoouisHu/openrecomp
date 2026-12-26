@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- the web app's dark background (theme-color in the manifest) -->
+    <color name="background">#0B0E13</color>
+    <color name="iconBackground">#0B0E13</color>
+</resources>

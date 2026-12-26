@@ -1,0 +1,23 @@
+{
+  "id": "/",
+  "name": "Recomp",
+  "short_name": "Recomp",
+  "description": "Body recomposition: protein first, food, lifting, biometrics, supplements and progress photos.",
+  "lang": "en",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0e13",
+  "theme_color": "#0b0e13",
+  "categories": ["health", "fitness", "lifestyle"],
+  "icons": [
+    { "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "Log food", "short_name": "Food", "url": "/food" },
+    { "name": "Start workout", "short_name": "Gym", "url": "/workouts" },
+    { "name": "Body log", "short_name": "Body", "url": "/body" }
+  ]
+}

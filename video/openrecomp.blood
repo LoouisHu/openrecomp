@@ -1,0 +1,459 @@
+/// Open Recomp — 12-second product overview film.
+/// Stage coordinates: 960 x 540 points (rendered at 1920x1080 30fps).
+/// Build and render with Anomaly Bloodshot:
+///   cp video/openrecomp.blood <bloodshot>/src/examples/flagship/openrecomp.blood
+///   ./scripts/bloodshot verify openrecomp
+///   ./scripts/bloodshot render openrecomp static/landing/demo.mp4
+namespace bloodshot.openrecomp
+
+priv const W: f32 = 960.0
+priv const H: f32 = 540.0
+priv const PI: f32 = 3.1415927
+priv const TAU: f32 = 6.2831855
+
+priv const BG: ui.Color = ui.Color.srgb(11u8, 14u8, 19u8, 1.0)
+priv const CARD: ui.Color = ui.Color.srgb(19u8, 24u8, 34u8, 1.0)
+priv const ELEV: ui.Color = ui.Color.srgb(28u8, 35u8, 51u8, 1.0)
+priv const BORDER: ui.Color = ui.Color.srgb(44u8, 56u8, 78u8, 1.0)
+priv const TEXT: ui.Color = ui.Color.srgb(243u8, 246u8, 251u8, 1.0)
+priv const MUTED: ui.Color = ui.Color.srgb(142u8, 155u8, 176u8, 1.0)
+priv const MINT: ui.Color = ui.Color.srgb(45u8, 212u8, 168u8, 1.0)
+priv const MINT_DIM: ui.Color = ui.Color.srgb(16u8, 60u8, 52u8, 1.0)
+priv const BLUE: ui.Color = ui.Color.srgb(96u8, 165u8, 250u8, 1.0)
+priv const BLUE_DIM: ui.Color = ui.Color.srgb(26u8, 46u8, 76u8, 1.0)
+priv const AMBER: ui.Color = ui.Color.srgb(251u8, 191u8, 36u8, 1.0)
+priv const AMBER_DIM: ui.Color = ui.Color.srgb(66u8, 50u8, 20u8, 1.0)
+
+priv fn clock() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(120.0) }
+
+priv fn ease_out(u: f32) -> f32 {
+    let c = ui.clamp01(u)
+    let inv = 1.0 - c
+    1.0 - inv * inv * inv
+}
+
+priv fn draw_emblem(mut sk: bloodshot.Sketch, cx: f32, cy: f32, r: f32, ring_p: f32, tick_p: f32, stroke_w: f32) {
+    // Background track circle
+    sk.arc(ui.canvas.Pt.new(cx, cy), r, 0.0, TAU, ui.canvas.StrokeStyle { width: stroke_w, ink: ELEV })
+    // Animated mint progress arc starting at top (-PI/2)
+    let sweep = 4.75 * ease_out(ring_p)
+    if sweep > 0.02 {
+        sk.arc(ui.canvas.Pt.new(cx, cy), r, -PI * 0.5, -PI * 0.5 + sweep, ui.canvas.StrokeStyle { width: stroke_w, ink: MINT })
+    }
+    // Signature trend chevron inside the ring
+    let p = ease_out(tick_p)
+    if p > 0.01 {
+        let s = r / 52.0
+        let p0 = ui.canvas.Pt.new(cx - 23.0 * s, cy + 12.0 * s)
+        let p1 = ui.canvas.Pt.new(cx - 6.0 * s, cy - 5.0 * s)
+        let p2 = ui.canvas.Pt.new(cx + 5.0 * s, cy + 6.0 * s)
+        let p3 = ui.canvas.Pt.new(cx + 25.0 * s, cy - 16.0 * s)
+        let lw = stroke_w * 0.72
+        let st = ui.canvas.StrokeStyle { width: lw, ink: TEXT }
+        let s1 = ui.clamp01(p * 3.0)
+        if s1 > 0.01 {
+            sk.line(p0, ui.canvas.Pt.new(p0.x + (p1.x - p0.x) * s1, p0.y + (p1.y - p0.y) * s1), st)
+        }
+        let s2 = ui.clamp01((p - 0.33) * 3.0)
+        if s2 > 0.01 {
+            sk.line(p1, ui.canvas.Pt.new(p1.x + (p2.x - p1.x) * s2, p1.y + (p2.y - p1.y) * s2), st)
+        }
+        let s3 = ui.clamp01((p - 0.66) * 3.0)
+        if s3 > 0.01 {
+            sk.line(p2, ui.canvas.Pt.new(p2.x + (p3.x - p2.x) * s3, p2.y + (p3.y - p2.y) * s3), st)
+        }
+        if s3 > 0.9 {
+            sk.arc(p3, lw * 0.55, 0.0, TAU, ui.canvas.StrokeStyle { width: lw * 1.1, ink: MINT })
+        }
+    }
+}
+
+priv fn pill_badge(
+    mut v: ui.View<bloodshot.PreviewMsg>,
+    mut stage: bloodshot.Stage,
+    key: str,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    text: str,
+    text_w: f32,
+    size_pt: f32,
+    fill: ui.Color,
+    border: ui.Color,
+    ink: ui.Color,
+    alpha: f32,
+) {
+    if alpha <= 0.01 { return }
+    let _ = bloodshot.draw_pill_spec(
+        mut v,
+        key,
+        ui.Rect.new(x, y, w, h),
+        bloodshot.PillSpec { fill: bloodshot.with_alpha(fill, alpha), border: bloodshot.with_alpha(border, alpha), border_w: 1.0 },
+    )
+    bloodshot.draw_text_spec(
+        mut v,
+        mut stage,
+        "${key}_t",
+        text,
+        bloodshot.TextSpec {
+            x: x + (w - text_w) * 0.5
+            y: y + (h - size_pt) * 0.5 - 1.5
+            size_pt
+            face: ui.FACE_SEMIBOLD
+            ink: bloodshot.with_alpha(ink, alpha)
+        },
+    )
+}
+
+@derive(Copy)
+pub struct RecompRig {
+    pub title_w: f32
+    pub tag1_w: f32
+    pub tag2_w: f32
+    pub pill_open_w: f32
+    pub gap_pill_w: f32
+    pub bump_pill_w: f32
+    pub domain_w: f32
+    pub foot_w: f32
+    pub f1_w: f32
+    pub f2_w: f32
+    pub f3_w: f32
+    pub f4_w: f32
+    pub stat1_w: f32
+    pub stat2_w: f32
+    pub stat3_w: f32
+}
+
+impl bloodshot.Painter for RecompRig {
+    fn draw(r: RecompRig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let g = clock()
+        let t = sample.t_ns
+        let c1 = g.beat_ns(6)
+        let c2 = g.beat_ns(12)
+        let c3 = g.beat_ns(18)
+
+        let root_st = v.style(ui.Style { bg: .Some(BG) })
+        v.stack("root", ui.Box { style: root_st, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade.apple_dark())
+
+            if t < c1 {
+                // ── Scene 1 (0.0s .. 3.0s): Open Recomp Brand Reveal ──
+                let ring_p = bloodshot.ramp(t, bloodshot.ms(100), bloodshot.ms(1100))
+                let tick_p = bloodshot.ramp(t, bloodshot.ms(650), bloodshot.ms(750))
+                let title_p = ease_out(bloodshot.ramp(t, bloodshot.ms(900), bloodshot.ms(650)))
+                let tag_p = ease_out(bloodshot.ramp(t, bloodshot.ms(1400), bloodshot.ms(550)))
+                let badge_p = ease_out(bloodshot.ramp(t, bloodshot.ms(1850), bloodshot.ms(500)))
+
+                let sk = bloodshot.Sketch.new()
+                draw_emblem(mut sk, W * 0.5, 194.0, 56.0, ring_p, tick_p, 11.0)
+                v.canvas("s1_emblem", ui.Size { w: W, h: H }, { mut c, _ => let _ = bloodshot.paint_sketch(sk, mut c) })
+
+                bloodshot.draw_masked_rise_spec(
+                    mut v, mut stage, "s1_title", "Open Recomp",
+                    bloodshot.MaskedRiseSpec { x: (W - r.title_w) * 0.5, y: 280.0, size_pt: 48.0, face: ui.FACE_BOLD, ink: TEXT, progress: title_p, lift_pt: 22.0 },
+                )
+
+                let total_tag = r.tag1_w + r.tag2_w
+                let tx = (W - total_tag) * 0.5
+                bloodshot.draw_text_spec(
+                    mut v, mut stage, "s1_t1", "Protein first. Lift. ",
+                    bloodshot.TextSpec { x: tx, y: 348.0, size_pt: 20.0, face: ui.FACE_MEDIUM, ink: bloodshot.with_alpha(MUTED, tag_p) },
+                )
+                bloodshot.draw_text_spec(
+                    mut v, mut stage, "s1_t2", "Keep going.",
+                    bloodshot.TextSpec { x: tx + r.tag1_w, y: 348.0, size_pt: 20.0, face: ui.FACE_SEMIBOLD, ink: bloodshot.with_alpha(MINT, tag_p) },
+                )
+
+                pill_badge(
+                    mut v, mut stage, "s1_pill",
+                    (W - (r.pill_open_w + 34.0)) * 0.5, 404.0, r.pill_open_w + 34.0, 32.0,
+                    "AGPLv3 OPEN SOURCE  ·  SELF-HOSTABLE", r.pill_open_w, 12.0,
+                    ELEV, BORDER, MUTED, badge_p,
+                )
+            } else if t < c2 {
+                // ── Scene 2 (3.0s .. 6.0s): Protein First + Live App Card ──
+                let lt = t - c1
+                let head_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(0), bloodshot.ms(500)))
+                let card_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(80), bloodshot.ms(550)))
+                let fill_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(350), bloodshot.ms(1250)))
+                let row1_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(450), bloodshot.ms(350)))
+                let row2_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(950), bloodshot.ms(350)))
+                let row3_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(1450), bloodshot.ms(350)))
+                let gap_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(1950), bloodshot.ms(400)))
+
+                // Left narrative column
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_eye", "01  ·  PROTEIN FIRST", bloodshot.TextSpec { x: 64.0, y: 126.0, size_pt: 13.0, face: ui.FACE_BOLD, ink: bloodshot.with_alpha(MINT, head_p) })
+                bloodshot.draw_masked_rise_spec(mut v, mut stage, "s2_h1", "Hit your protein", bloodshot.MaskedRiseSpec { x: 64.0, y: 158.0, size_pt: 38.0, face: ui.FACE_BOLD, ink: TEXT, progress: head_p, lift_pt: 20.0 })
+                bloodshot.draw_masked_rise_spec(mut v, mut stage, "s2_h2", "every single day.", bloodshot.MaskedRiseSpec { x: 64.0, y: 206.0, size_pt: 38.0, face: ui.FACE_BOLD, ink: MINT, progress: head_p, lift_pt: 20.0 })
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_p1", "Target ranges, barcode scanning,", bloodshot.TextSpec { x: 64.0, y: 274.0, size_pt: 17.0, face: ui.FACE_REGULAR, ink: bloodshot.with_alpha(MUTED, head_p) })
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_p2", "saved meals, and a live solver", bloodshot.TextSpec { x: 64.0, y: 300.0, size_pt: 17.0, face: ui.FACE_REGULAR, ink: bloodshot.with_alpha(MUTED, head_p) })
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_p3", "that closes your daily gap.", bloodshot.TextSpec { x: 64.0, y: 326.0, size_pt: 17.0, face: ui.FACE_REGULAR, ink: bloodshot.with_alpha(MUTED, head_p) })
+
+                // Right sculpted app card
+                let cx = 472.0
+                let cy = 62.0 + (1.0 - card_p) * 18.0
+                let cw = 424.0
+                let ch = 416.0
+                let _ = bloodshot.draw_panel_spec(mut v, "s2_card", ui.Rect.new(cx, cy, cw, ch), bloodshot.PanelSpec { radius: 20.0, fill: bloodshot.with_alpha(CARD, card_p), border: bloodshot.with_alpha(BORDER, card_p), border_w: 1.2 })
+
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_ch", "TODAY  ·  PROTEIN & CALORIES", bloodshot.TextSpec { x: cx + 24.0, y: cy + 20.0, size_pt: 11.5, face: ui.FACE_BOLD, ink: bloodshot.with_alpha(MUTED, card_p) })
+
+                // Ring + kcal bar inside card
+                let sk = bloodshot.Sketch.new()
+                let rx = cx + 82.0
+                let ry = cy + 104.0
+                sk.arc(ui.canvas.Pt.new(rx, ry), 44.0, 0.0, TAU, ui.canvas.StrokeStyle { width: 9.0, ink: ELEV })
+                let arc_a = TAU * 0.88 * fill_p
+                if arc_a > 0.02 {
+                    sk.arc(ui.canvas.Pt.new(rx, ry), 44.0, -PI * 0.5, -PI * 0.5 + arc_a, ui.canvas.StrokeStyle { width: 9.0, ink: MINT })
+                }
+                v.canvas("s2_ring", ui.Size { w: W, h: H }, { mut c, _ => let _ = bloodshot.paint_sketch(sk, mut c) })
+
+                let grams = std.f32.floor(142.0 * fill_p + 0.5).to_i32()
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_g", "${grams}g", bloodshot.TextSpec { x: rx - 24.0, y: ry - 15.0, size_pt: 21.0, face: ui.FACE_BOLD, ink: TEXT })
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_go", "of 160g", bloodshot.TextSpec { x: rx - 21.0, y: ry + 11.0, size_pt: 11.0, face: ui.FACE_REGULAR, ink: MUTED })
+
+                // Calorie meter on right of ring
+                let bx = cx + 156.0
+                let bw = 240.0
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_kl", "Calories", bloodshot.TextSpec { x: bx, y: cy + 72.0, size_pt: 13.0, face: ui.FACE_MEDIUM, ink: MUTED })
+                let kcals = std.f32.floor(1840.0 * fill_p + 0.5).to_i32()
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_kv", "${kcals} / 2,000", bloodshot.TextSpec { x: bx + 136.0, y: cy + 72.0, size_pt: 13.0, face: ui.FACE_SEMIBOLD, ink: TEXT })
+                let _ = bloodshot.draw_pill_spec(mut v, "s2_kbg", ui.Rect.new(bx, cy + 98.0, bw, 10.0), bloodshot.PillSpec { fill: ELEV })
+                let kfw = 10.0 + (bw * 0.92 - 10.0) * fill_p
+                let kalpha = ui.clamp01(fill_p * 6.0)
+                if kalpha > 0.01 {
+                    let _ = bloodshot.draw_pill_spec(mut v, "s2_kfg", ui.Rect.new(bx, cy + 98.0, kfw, 10.0), bloodshot.PillSpec { fill: bloodshot.with_alpha(BLUE, kalpha) })
+                }
+                bloodshot.draw_text_spec(mut v, mut stage, "s2_ks", "In target range", bloodshot.TextSpec { x: bx, y: cy + 118.0, size_pt: 12.0, face: ui.FACE_MEDIUM, ink: bloodshot.with_alpha(BLUE, fill_p) })
+
+                // Meal log rows
+                let ry0 = cy + 174.0
+                if row1_p > 0.01 {
+                    let dx = (1.0 - row1_p) * 16.0
+                    let _ = bloodshot.draw_panel_spec(mut v, "s2_m1", ui.Rect.new(cx + 22.0 + dx, ry0, cw - 44.0, 44.0), bloodshot.PanelSpec { radius: 11.0, fill: bloodshot.with_alpha(ELEV, row1_p) })
+                    bloodshot.draw_text_spec(mut v, mut stage, "s2_m1a", "Breakfast  ·  Greek yogurt + whey", bloodshot.TextSpec { x: cx + 38.0 + dx, y: ry0 + 13.0, size_pt: 14.0, face: ui.FACE_MEDIUM, ink: bloodshot.with_alpha(TEXT, row1_p) })
+                    bloodshot.draw_text_spec(mut v, mut stage, "s2_m1b", "42 g", bloodshot.TextSpec { x: cx + cw - 72.0 + dx, y: ry0 + 13.0, size_pt: 14.0, face: ui.FACE_BOLD, ink: bloodshot.with_alpha(MINT, row1_p) })
+                }
+                if row2_p > 0.01 {
+                    let dx = (1.0 - row2_p) * 16.0
+                    let y2 = ry0 + 54.0
+                    let _ = bloodshot.draw_panel_spec(mut v, "s2_m2", ui.Rect.new(cx + 22.0 + dx, y2, cw - 44.0, 44.0), bloodshot.PanelSpec { radius: 11.0, fill: bloodshot.with_alpha(ELEV, row2_p) })
+                    bloodshot.draw_text_spec(mut v, mut stage, "s2_m2a", "Lunch  ·  Chicken, rice & greens", bloodshot.TextSpec { x: cx + 38.0 + dx, y: y2 + 13.0, size_pt: 14.0, face: ui.FACE_MEDIUM, ink: bloodshot.with_alpha(TEXT, row2_p) })
+                    bloodshot.draw_text_spec(mut v, mut stage, "s2_m2b", "52 g", bloodshot.TextSpec { x: cx + cw - 72.0 + dx, y: y2 + 13.0, size_pt: 14.0, face: ui.FACE_BOLD, ink: bloodshot.with_alpha(MINT, row2_p) })
+                }
+                if row3_p > 0.01 {
+                    let dx = (1.0 - row3_p) * 16.0
+                    let y3 = ry0 + 108.0
+                    let _ = bloodshot.draw_panel_spec(mut v, "s2_m3", ui.Rect.new(cx + 22.0 + dx, y3, cw - 44.0, 44.0), bloodshot.PanelSpec { radius: 11.0, fill: bloodshot.with_alpha(ELEV, row3_p) })
+                    bloodshot.draw_text_spec(mut v, mut stage, "s2_m3a", "Dinner  ·  Salmon & potatoes", bloodshot.TextSpec { x: cx + 38.0 + dx, y: y3 + 13.0, size_pt: 14.0, face: ui.FACE_MEDIUM, ink: bloodshot.with_alpha(TEXT, row3_p) })
+                    bloodshot.draw_text_spec(mut v, mut stage, "s2_m3b", "48 g", bloodshot.TextSpec { x: cx + cw - 72.0 + dx, y: y3 + 13.0, size_pt: 14.0, face: ui.FACE_BOLD, ink: bloodshot.with_alpha(MINT, row3_p) })
+                }
+
+                // Protein-gap solver pill
+                pill_badge(
+                    mut v, mut stage, "s2_gap",
+                    cx + 22.0, cy + 346.0, cw - 44.0, 42.0,
+                    "18 g left  ·  Skyr cup closes the gap", r.gap_pill_w, 13.5,
+                    MINT_DIM, MINT, MINT, gap_p,
+                )
+            } else if t < c3 {
+                // ── Scene 3 (6.0s .. 9.0s): Lift + 7-Day Trend ──
+                let lt = t - c2
+                let head_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(0), bloodshot.ms(450)))
+                let card_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(80), bloodshot.ms(500)))
+                let s1_on = ease_out(bloodshot.ramp(lt, bloodshot.ms(450), bloodshot.ms(220)))
+                let s2_on = ease_out(bloodshot.ramp(lt, bloodshot.ms(750), bloodshot.ms(220)))
+                let s3_on = ease_out(bloodshot.ramp(lt, bloodshot.ms(1050), bloodshot.ms(220)))
+                let bump_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(1450), bloodshot.ms(400)))
+                let spark_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(350), bloodshot.ms(1600)))
+                let stat_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(1700), bloodshot.ms(400)))
+
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_eye", "02  ·  LIFT & TRENDS", bloodshot.TextSpec { x: 64.0, y: 46.0, size_pt: 13.0, face: ui.FACE_BOLD, ink: bloodshot.with_alpha(BLUE, head_p) })
+                bloodshot.draw_masked_rise_spec(mut v, mut stage, "s3_h", "Progress you can see, not scale noise.", bloodshot.MaskedRiseSpec { x: 64.0, y: 74.0, size_pt: 32.0, face: ui.FACE_BOLD, ink: TEXT, progress: head_p, lift_pt: 18.0 })
+
+                // Left Card: Full Body A
+                let lx = 64.0
+                let cy = 136.0 + (1.0 - card_p) * 16.0
+                let cw = 404.0
+                let ch = 342.0
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_left", ui.Rect.new(lx, cy, cw, ch), bloodshot.PanelSpec { radius: 20.0, fill: bloodshot.with_alpha(CARD, card_p), border: bloodshot.with_alpha(BORDER, card_p), border_w: 1.2 })
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_lh", "FULL BODY A  ·  DOUBLE PROGRESSION", bloodshot.TextSpec { x: lx + 24.0, y: cy + 22.0, size_pt: 11.5, face: ui.FACE_BOLD, ink: bloodshot.with_alpha(BLUE, card_p) })
+
+                // Exercise 1: Hack Squat with animated set dots
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_e1", ui.Rect.new(lx + 20.0, cy + 56.0, cw - 40.0, 62.0), bloodshot.PanelSpec { radius: 12.0, fill: ELEV })
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_e1n", "Hack Squat", bloodshot.TextSpec { x: lx + 36.0, y: cy + 68.0, size_pt: 16.0, face: ui.FACE_SEMIBOLD, ink: TEXT })
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_e1m", "3 × 10  ·  120 kg", bloodshot.TextSpec { x: lx + 36.0, y: cy + 91.0, size_pt: 13.0, face: ui.FACE_REGULAR, ink: MUTED })
+
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d1", ui.Rect.new(lx + 278.0, cy + 77.0, 20.0, 20.0), bloodshot.PanelSpec { radius: 10.0, fill: bloodshot.mix_color(BORDER, MINT, s1_on) })
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d2", ui.Rect.new(lx + 306.0, cy + 77.0, 20.0, 20.0), bloodshot.PanelSpec { radius: 10.0, fill: bloodshot.mix_color(BORDER, MINT, s2_on) })
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d3", ui.Rect.new(lx + 334.0, cy + 77.0, 20.0, 20.0), bloodshot.PanelSpec { radius: 10.0, fill: bloodshot.mix_color(BORDER, MINT, s3_on) })
+
+                // Exercise 2: Chest Press
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_e2", ui.Rect.new(lx + 20.0, cy + 128.0, cw - 40.0, 56.0), bloodshot.PanelSpec { radius: 12.0, fill: ELEV })
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_e2n", "Machine Chest Press", bloodshot.TextSpec { x: lx + 36.0, y: cy + 138.0, size_pt: 15.0, face: ui.FACE_MEDIUM, ink: TEXT })
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_e2m", "3 × 12  ·  60 kg", bloodshot.TextSpec { x: lx + 36.0, y: cy + 160.0, size_pt: 12.5, face: ui.FACE_REGULAR, ink: MUTED })
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d4", ui.Rect.new(lx + 278.0, cy + 146.0, 18.0, 18.0), bloodshot.PanelSpec { radius: 9.0, fill: MINT })
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d5", ui.Rect.new(lx + 306.0, cy + 146.0, 18.0, 18.0), bloodshot.PanelSpec { radius: 9.0, fill: MINT })
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d6", ui.Rect.new(lx + 334.0, cy + 146.0, 18.0, 18.0), bloodshot.PanelSpec { radius: 9.0, fill: MINT })
+
+                // Exercise 3: Lat Pulldown
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_e3", ui.Rect.new(lx + 20.0, cy + 194.0, cw - 40.0, 56.0), bloodshot.PanelSpec { radius: 12.0, fill: ELEV })
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_e3n", "Lat Pulldown", bloodshot.TextSpec { x: lx + 36.0, y: cy + 204.0, size_pt: 15.0, face: ui.FACE_MEDIUM, ink: TEXT })
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_e3m", "3 × 12  ·  65 kg", bloodshot.TextSpec { x: lx + 36.0, y: cy + 226.0, size_pt: 12.5, face: ui.FACE_REGULAR, ink: MUTED })
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d7", ui.Rect.new(lx + 278.0, cy + 212.0, 18.0, 18.0), bloodshot.PanelSpec { radius: 9.0, fill: MINT })
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d8", ui.Rect.new(lx + 306.0, cy + 212.0, 18.0, 18.0), bloodshot.PanelSpec { radius: 9.0, fill: MINT })
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_d9", ui.Rect.new(lx + 334.0, cy + 212.0, 18.0, 18.0), bloodshot.PanelSpec { radius: 9.0, fill: MINT })
+
+                pill_badge(
+                    mut v, mut stage, "s3_bump",
+                    lx + 20.0, cy + 272.0, cw - 40.0, 44.0,
+                    "Every rep hit  ·  +5 kg next session", r.bump_pill_w, 13.5,
+                    BLUE_DIM, BLUE, BLUE, bump_p,
+                )
+
+                // Right Card: 7-Day Rolling Average Sparkline
+                let rx = 492.0
+                let _ = bloodshot.draw_panel_spec(mut v, "s3_right", ui.Rect.new(rx, cy, cw, ch), bloodshot.PanelSpec { radius: 20.0, fill: bloodshot.with_alpha(CARD, card_p), border: bloodshot.with_alpha(BORDER, card_p), border_w: 1.2 })
+                bloodshot.draw_text_spec(mut v, mut stage, "s3_rh", "7-DAY ROLLING AVERAGE  ·  BODY COMP", bloodshot.TextSpec { x: rx + 24.0, y: cy + 22.0, size_pt: 11.5, face: ui.FACE_BOLD, ink: bloodshot.with_alpha(AMBER, card_p) })
+
+                let sk = bloodshot.Sketch.new()
+                let trend: [f32; 12] = [82.4, 82.1, 81.9, 81.6, 81.5, 81.2, 80.9, 80.7, 80.4, 80.1, 79.8, 79.5]
+                let _ = bloodshot.draw_sparkline(
+                    mut sk,
+                    ui.Rect.new(rx + 28.0, cy + 68.0, cw - 56.0, 168.0),
+                    trend,
+                    spark_p,
+                    3.2,
+                    MINT,
+                    true,
+                    5.0,
+                    BORDER,
+                )
+                v.canvas("s3_spark", ui.Size { w: W, h: H }, { mut c, _ => let _ = bloodshot.paint_sketch(sk, mut c) })
+
+                // 3 compact stat pills
+                let py = cy + 272.0
+                pill_badge(mut v, mut stage, "s3_st1", rx + 20.0, py, 114.0, 44.0, "Fat  ↓", r.stat1_w, 14.0, AMBER_DIM, AMBER, AMBER, stat_p)
+                pill_badge(mut v, mut stage, "s3_st2", rx + 145.0, py, 114.0, 44.0, "Muscle  ↑", r.stat2_w, 14.0, MINT_DIM, MINT, MINT, stat_p)
+                pill_badge(mut v, mut stage, "s3_st3", rx + 270.0, py, 114.0, 44.0, "Waist  ↓", r.stat3_w, 14.0, BLUE_DIM, BLUE, BLUE, stat_p)
+            } else {
+                // ── Scene 4 (9.0s .. 12.0s): Open Source · Self-Host · AI Ready ──
+                let lt = t - c3
+                let p1 = ease_out(bloodshot.ramp(lt, bloodshot.ms(100), bloodshot.ms(350)))
+                let p2 = ease_out(bloodshot.ramp(lt, bloodshot.ms(280), bloodshot.ms(350)))
+                let p3 = ease_out(bloodshot.ramp(lt, bloodshot.ms(460), bloodshot.ms(350)))
+                let p4 = ease_out(bloodshot.ramp(lt, bloodshot.ms(640), bloodshot.ms(350)))
+                let lock_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(750), bloodshot.ms(550)))
+                let dom_p = ease_out(bloodshot.ramp(lt, bloodshot.ms(1150), bloodshot.ms(500)))
+
+                // Top 4 capability pills
+                pill_badge(mut v, mut stage, "s4_f1", 84.0, 96.0, 194.0, 38.0, "SQLite Per Account", r.f1_w, 13.0, ELEV, BORDER, TEXT, p1)
+                pill_badge(mut v, mut stage, "s4_f2", 294.0, 96.0, 178.0, 38.0, "Offline Gym PWA", r.f2_w, 13.0, ELEV, BORDER, TEXT, p2)
+                pill_badge(mut v, mut stage, "s4_f3", 488.0, 96.0, 186.0, 38.0, "40 MCP AI Tools", r.f3_w, 13.0, ELEV, BORDER, TEXT, p3)
+                pill_badge(mut v, mut stage, "s4_f4", 690.0, 96.0, 186.0, 38.0, "AGPLv3 Open Source", r.f4_w, 13.0, MINT_DIM, MINT, MINT, p4)
+
+                // Center lockup
+                let sk = bloodshot.Sketch.new()
+                draw_emblem(mut sk, W * 0.5, 224.0, 42.0, lock_p, lock_p, 9.0)
+                v.canvas("s4_emblem", ui.Size { w: W, h: H }, { mut c, _ => let _ = bloodshot.paint_sketch(sk, mut c) })
+
+                bloodshot.draw_masked_rise_spec(
+                    mut v, mut stage, "s4_title", "Open Recomp",
+                    bloodshot.MaskedRiseSpec { x: (W - r.title_w) * 0.5, y: 288.0, size_pt: 48.0, face: ui.FACE_BOLD, ink: TEXT, progress: lock_p, lift_pt: 18.0 },
+                )
+
+                pill_badge(
+                    mut v, mut stage, "s4_dom",
+                    (W - (r.domain_w + 46.0)) * 0.5, 366.0, r.domain_w + 46.0, 44.0,
+                    "openrecomp.com", r.domain_w, 18.0,
+                    MINT_DIM, MINT, MINT, dom_p,
+                )
+
+                bloodshot.draw_text_spec(
+                    mut v, mut stage, "s4_foot", "Self-host free with Docker  ·  or use hosted access",
+                    bloodshot.TextSpec { x: (W - r.foot_w) * 0.5, y: 434.0, size_pt: 15.5, face: ui.FACE_REGULAR, ink: bloodshot.with_alpha(MUTED, dom_p) },
+                )
+            }
+        }
+    }
+}
+
+priv fn soundtrack(dur_ns: u64, g: bloodshot.BeatGrid) -> audio.Buffer {
+    let score = audio.Score.new(audio.Groove.straight(120.0), audio.Key.d_minor(), dur_ns)
+    score.drums(audio.Rack.braun_kit(), .Kick, 1u32, 6u32, "x.......x.......", "7.......5.......")
+    score.pluck(audio.Rack.glass_fm_pluck(), 1u32, 2u32, "1...3...5...8...", "6...5...6...7...", 4)
+    score.pluck(audio.Rack.glass_fm_pluck(), 3u32, 4u32, "5...3...6...5...", "6...5...6...5...", 4)
+    score.pluck(audio.Rack.glass_fm_pluck(), 5u32, 6u32, "1...5...8.......", "7...6...8.......", 4)
+    let music = score.bounce_raw(audio.KitBank.empty())
+
+    let mix = bloodshot.MixGraph.new(dur_ns, 48000u32)
+    mix.add_music(music, 0, 0, dur_ns, -11.0)
+    // Crisp beat-synced UI foley hits on scene reveals and card snaps
+    mix.foley.add_harmonic_tick(g.beat_s(2), 587.33, 0.0, -14.0)
+    mix.foley.add_anticipation_riser(g.beat_s(6), 0.25, -24.0)
+    mix.foley.add_harmonic_tick(g.beat_s(7), 440.0, 0.25, -16.0)
+    mix.foley.add_harmonic_tick(g.beat_s(8), 523.25, 0.25, -16.0)
+    mix.foley.add_harmonic_tick(g.beat_s(9), 587.33, 0.25, -16.0)
+    mix.foley.add_harmonic_tick(g.beat_s(10), 659.25, 0.2, -13.0)
+    mix.foley.add_anticipation_riser(g.beat_s(12), 0.25, -24.0)
+    mix.foley.add_harmonic_tick(g.beat_s(13), 493.88, -0.25, -16.0)
+    mix.foley.add_harmonic_tick(g.beat_s(14), 587.33, -0.25, -16.0)
+    mix.foley.add_harmonic_tick(g.beat_s(15), 783.99, -0.15, -13.0)
+    mix.foley.add_anticipation_riser(g.beat_s(18), 0.28, -22.0)
+    mix.foley.add_harmonic_tick(g.beat_s(20), 587.33, 0.0, -12.0)
+    mix.bounce_report().buffer
+}
+
+pub fn openrecomp_scene() -> bloodshot.Scene<RecompRig> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let g = clock()
+    let dur = g.beat_ns(24)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Open")
+    seq.seek(g.beat_ns(6))
+    let _ = seq.beat("Protein")
+    seq.seek(g.beat_ns(12))
+    let _ = seq.beat("Lift")
+    seq.seek(g.beat_ns(18))
+    let _ = seq.beat("SelfHost")
+    seq.seek(dur)
+
+    let wav = "target/openrecomp.wav"
+    bloodshot.write_wav_i16(wav, soundtrack(dur, g))?
+
+    bloodshot.Scene<RecompRig> {
+        title: "Open Recomp"
+        duration_ns: dur
+        tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(30u32), shutter_samples: bloodshot.SubSamples(1u8), ..bloodshot.CanvasSpec.hd1080p60() }
+        cuts: [g.beat_ns(6), g.beat_ns(12), g.beat_ns(18)]
+        rig: RecompRig {
+            title_w: bloodshot.exact_advance("Open Recomp", 48.0, ui.FACE_BOLD)
+            tag1_w: bloodshot.exact_advance("Protein first. Lift. ", 20.0, ui.FACE_MEDIUM)
+            tag2_w: bloodshot.exact_advance("Keep going.", 20.0, ui.FACE_SEMIBOLD)
+            pill_open_w: bloodshot.exact_advance("AGPLv3 OPEN SOURCE  ·  SELF-HOSTABLE", 12.0, ui.FACE_SEMIBOLD)
+            gap_pill_w: bloodshot.exact_advance("18 g left  ·  Skyr cup closes the gap", 13.5, ui.FACE_SEMIBOLD)
+            bump_pill_w: bloodshot.exact_advance("Every rep hit  ·  +5 kg next session", 13.5, ui.FACE_SEMIBOLD)
+            domain_w: bloodshot.exact_advance("openrecomp.com", 18.0, ui.FACE_SEMIBOLD)
+            foot_w: bloodshot.exact_advance("Self-host free with Docker  ·  or use hosted access", 15.5, ui.FACE_REGULAR)
+            f1_w: bloodshot.exact_advance("SQLite Per Account", 13.0, ui.FACE_SEMIBOLD)
+            f2_w: bloodshot.exact_advance("Offline Gym PWA", 13.0, ui.FACE_SEMIBOLD)
+            f3_w: bloodshot.exact_advance("40 MCP AI Tools", 13.0, ui.FACE_SEMIBOLD)
+            f4_w: bloodshot.exact_advance("AGPLv3 Open Source", 13.0, ui.FACE_SEMIBOLD)
+            stat1_w: bloodshot.exact_advance("Fat  ↓", 14.0, ui.FACE_SEMIBOLD)
+            stat2_w: bloodshot.exact_advance("Muscle  ↑", 14.0, ui.FACE_SEMIBOLD)
+            stat3_w: bloodshot.exact_advance("Waist  ↓", 14.0, ui.FACE_SEMIBOLD)
+        }
+        auto_glide: true
+        audio: [bloodshot.AudioClip.single(wav)]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        try { bloodshot.run_cli(openrecomp_scene()?) } catch {
+            e => { std.sys.Stdio.eprintln("Open Recomp: ${e.detail}"); 1u8 }
+        }
+    }
+}

@@ -1,0 +1,21 @@
+node_modules/
+.env
+.env.local
+# Local deploy settings (server, Coolify app, token file path)
+.deploy.env
+# Local SQLite database and progress photos
+data/
+.DS_Store
+npm-debug.log*
+# Android build output, local SDK path and the release signing key (also in android/.gitignore)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/keystore.properties
+android/twa.properties
+*.jks
+*.keystore
+# Built release APKs and rendered promo MP4 (keep binaries out of git; publish via Releases or /data/apk)
+downloads/*.apk
+static/ad/recomp.mp4
