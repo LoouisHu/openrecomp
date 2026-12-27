@@ -5,7 +5,7 @@
 import { addDays, del, get, patch, post } from '../api.js';
 import { buildQuery, busy, card, confirmTap, dateDay, empty, exerciseGuide, field, fmt, h, icon, numVal, openSheet, plural, relDay, toast, toastError, unitInput } from '../dom.js';
 import { loadGym, startWorkout } from '../gym-store.js';
-import { balanceCard, muscleStrip } from '../muscles.js';
+import { alternativesFor, balanceCard, equipmentOf, MUSCLES, muscleStrip } from '../muscles.js';
 import { openTrend, strengthCard } from '../strength.js';
 
 const openTemplates = new Set(); // template ids expanded (kept across re-renders)
@@ -139,7 +139,27 @@ export default async function render(ctx) {
     const kg = ex.progression?.suggestedWeightKg;
     return h(
       'button',
-      { type: 'button', class: ['gy-plan-row', ex.readyToProgress && 'ready'], onclick: () => openSheet(ex.name, h('div', { class: 'stack' }, exerciseFacts(ex), h('button', { type: 'button', class: 'btn btn-outline', onclick: () => openTrend(ex.name) }, icon('chart'), 'Strength trend'))) },
+      {
+        type: 'button',
+        class: ['gy-plan-row', ex.readyToProgress && 'ready'],
+        onclick: () => {
+          const tpl = data.templates.find((t) => t.id === ex.templateId) ?? null;
+          openSheet(
+            ex.name,
+            h(
+              'div',
+              { class: 'stack' },
+              exerciseFacts(ex),
+              h(
+                'div',
+                { class: 'row wrap' },
+                h('button', { type: 'button', class: 'btn btn-outline', onclick: () => openAlternativesSheet(ex, tpl) }, icon('repeat'), 'Alternatives'),
+                h('button', { type: 'button', class: 'btn btn-outline', onclick: () => openTrend(ex.name) }, icon('chart'), 'Strength trend'),
+              ),
+            ),
+          );
+        },
+      },
       h('span', { class: 'gy-plan-name' }, ex.name),
       h('span', { class: 'gy-plan-reps num' }, `${ex.targetSets} × ${ex.repMin}–${ex.repMax}`),
       h('span', { class: 'gy-plan-kg num' }, ex.readyToProgress && icon('arrowUp'), kg != null ? `${fmt(kg, 2)} kg` : ex.previous ? 'BW' : 'new', ex.readyToProgress && h('span', { class: 'sr-only' }, ' (more than last time)')),
@@ -174,6 +194,192 @@ export default async function render(ctx) {
     if (catalogCache) return catalogCache;
     catalogCache = await get('/api/workouts/catalog');
     return catalogCache;
+  }
+
+  /** Replace an existing template exercise with a library alternative (keeps sets/reps/rest, updates video & cues). */
+  async function swapTemplateExercise(ex, alt, templateName) {
+    const body = {
+      name: alt.name,
+      notes: alt.notes ?? '',
+      videoUrl: alt.videoUrl ?? '',
+      howTo: alt.howTo ?? '',
+      incrementKg: alt.incrementKg ?? null,
+    };
+    await patch(`/api/workouts/exercises/${ex.id}`, body);
+    toast(`Swapped ${ex.name} → ${alt.name}${templateName ? ` (${templateName})` : ''}`);
+    await reload();
+  }
+
+  /** Compact inline strip of same-muscle / other-equipment alternatives shown inside an expanded template exercise. */
+  function alternativesInlineStrip(t, ex) {
+    if (!catalogCache?.exercises?.length) return null;
+    const { currentEquipment, items } = alternativesFor(ex.name, catalogCache.exercises);
+    if (!items.length) return null;
+    const diff = items.filter((x) => x.differentEquipment);
+    const picks = (diff.length ? diff : items).slice(0, 4);
+    const title = currentEquipment ? `Same muscles · other than ${currentEquipment}` : 'Same muscles · other methods';
+    return h(
+      'div',
+      { class: 'gy-alt-strip' },
+      h(
+        'div',
+        { class: 'gy-alt-head' },
+        h('span', { class: 'tiny muted' }, title),
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => openAlternativesSheet(ex, t) }, `All (${items.length})`, icon('chevronRight')),
+      ),
+      h(
+        'div',
+        { class: 'chips scroll gy-alt-chips' },
+        picks.map((alt) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'chip gy-alt-chip',
+              onclick: () => openAlternativesSheet(ex, t, alt.id),
+            },
+            alt.equipment && h('span', { class: 'gy-alt-eq' }, alt.equipment),
+            h('span', {}, alt.name),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /** Sheet listing same-muscle alternatives grouped/filterable by training method & equipment, with 1-tap swap. */
+  async function openAlternativesSheet(ex, template = null, focusId = null) {
+    let cat;
+    try {
+      cat = await loadCatalog();
+    } catch (err) {
+      return toastError(err);
+    }
+    const { currentEquipment, muscles, items } = alternativesFor(ex.name, cat.exercises);
+    const hasDiff = items.some((x) => x.differentEquipment);
+    const eqTypes = [...new Set(items.map((x) => x.equipment).filter(Boolean))];
+    let filter = focusId ? 'All' : hasDiff ? 'Different' : 'All';
+    const expandedIds = new Set(focusId ? [focusId] : []);
+
+    const filterRow = h('div', { class: 'chips scroll gy-lib-chips', role: 'group', 'aria-label': 'Equipment filter' });
+    const listEl = h('div', { class: 'gy-lib-list' });
+    let sheet = null;
+
+    function paintFilters() {
+      const opts = [
+        ...(hasDiff ? [{ value: 'Different', label: currentEquipment ? `Other than ${currentEquipment}` : 'Different method' }] : []),
+        { value: 'All', label: `All (${items.length})` },
+        ...eqTypes.map((eq) => ({ value: eq, label: eq })),
+      ];
+      filterRow.replaceChildren(
+        ...opts.map((o) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: ['chip', filter === o.value && 'on'],
+              onclick: () => {
+                filter = o.value;
+                paintFilters();
+                paintList();
+              },
+            },
+            o.label,
+          ),
+        ),
+      );
+    }
+
+    function paintList() {
+      const shown = items.filter((x) => (filter === 'All' ? true : filter === 'Different' ? x.differentEquipment : x.equipment === filter));
+      if (!shown.length) {
+        listEl.replaceChildren(empty('repeat', 'No matching alternatives', 'Try switching the equipment filter above or browse the full 52-exercise library.'));
+        return;
+      }
+      listEl.replaceChildren(
+        ...shown.map((alt) => {
+          const isOpen = expandedIds.has(alt.id);
+          const swapBtn =
+            ex.id && template
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'btn btn-primary btn-sm',
+                    onclick: (e) => {
+                      e.stopPropagation();
+                      busy(swapBtn, async () => {
+                        await swapTemplateExercise(ex, alt, template.name);
+                        sheet?.close();
+                      }).catch(toastError);
+                    },
+                  },
+                  icon('repeat'),
+                  'Use this',
+                )
+              : null;
+          return h(
+            'div',
+            { class: ['gy-lib-item', isOpen && 'open'] },
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'gy-lib-head',
+                'aria-expanded': String(isOpen),
+                onclick: () => {
+                  if (isOpen) expandedIds.delete(alt.id);
+                  else expandedIds.add(alt.id);
+                  paintList();
+                },
+              },
+              h(
+                'div',
+                { class: 'grow' },
+                h(
+                  'div',
+                  { class: 'row wrap tight' },
+                  h('span', { class: 'gy-lib-name' }, alt.name),
+                  alt.equipment && h('span', { class: ['badge', alt.differentEquipment ? 'protein' : null] }, alt.equipment),
+                ),
+                h('div', { class: 'gy-lib-meta' }, `${alt.category} · ${alt.targetSets}×${alt.repMin}–${alt.repMax}${alt.differentEquipment ? ' · different method' : ''}`),
+              ),
+              alt.videoUrl && h('span', { class: 'badge kcal gy-lib-vid' }, 'Video'),
+              icon(isOpen ? 'chevronUp' : 'chevronDown', 'gy-chev'),
+            ),
+            isOpen &&
+              h(
+                'div',
+                { class: 'gy-lib-body stack' },
+                alt.notes && h('p', { class: 'small muted' }, alt.notes),
+                muscleStrip(alt.name),
+                exerciseGuide(alt),
+                swapBtn && h('div', { class: 'row' }, swapBtn, h('span', { class: 'tiny faint' }, `Replaces ${ex.name} in ${template.name}; keeps your sets & past logs.`)),
+              ),
+          );
+        }),
+      );
+    }
+
+    const muscleNames = (muscles?.main ?? []).map((m) => MUSCLES[m] ?? m);
+    paintFilters();
+    paintList();
+    sheet = openSheet(
+      `Alternatives for ${ex.name}`,
+      h(
+        'div',
+        { class: 'stack' },
+        h(
+          'div',
+          { class: 'row wrap tight' },
+          ...muscleNames.map((m) => h('span', { class: 'badge kcal' }, m)),
+          currentEquipment && h('span', { class: 'badge' }, `Currently: ${currentEquipment}`),
+        ),
+        h('p', { class: 'small muted' }, 'Same primary muscles using another machine, free weights, cables or bodyweight. Tap any option for its form video and cues.'),
+        filterRow,
+        listEl,
+      ),
+    );
+    ctx.onCleanup(() => sheet.close.force());
   }
 
   /** Exercise detail sheet (reused by both the Exercise Library and Schedule previews). */
@@ -654,9 +860,11 @@ export default async function render(ctx) {
       { class: ['gy-tex open', ex.readyToProgress && 'ready'] },
       head,
       exerciseFacts(ex),
+      alternativesInlineStrip(t, ex),
       h(
         'div',
         { class: 'gy-tex-actions' },
+        h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: () => openAlternativesSheet(ex, t) }, icon('repeat'), 'Alternatives'),
         h('button', { type: 'button', class: 'btn btn-outline btn-sm', onclick: () => openTrend(ex.name) }, icon('chart'), 'Trend'),
         h(
           'button',
@@ -1016,4 +1224,9 @@ export default async function render(ctx) {
   }
 
   draw();
+  loadCatalog()
+    .then(() => {
+      if (ctx.alive() && openExercises.size) draw();
+    })
+    .catch(() => {});
 }

@@ -10,11 +10,10 @@
 import { del, get, localDate, patch, post } from '../api.js';
 import { buildQuery, busy, buzz, card, confirmTap, dateDay, empty, exerciseGuide, field, fmt, h, icon, numVal, openSheet, plural, segmented, toast, unitInput } from '../dom.js';
 import { catalogExercises, extraExercise, finishOnPhone, keepNote, keepWorkout, knownExercises, loadWorkout, refreshCatalog, refreshKnown, swapOnPhone } from '../gym-store.js';
-import { muscleStrip, musclesFor } from '../muscles.js';
+import { equipmentOf, muscleStrip, musclesFor, warmUpFor } from '../muscles.js';
 import { onOutbox, send, sentPath, settled, tempId } from '../outbox.js';
 import { openTrend, prOf, recap, setsText, withSets } from '../strength.js';
 import * as timer from '../timer.js';
-import { warmUpFor } from '../muscles.js';
 
 const CARDIO_KEY = 'recomp.cardio';
 const WAKE_KEY = 'recomp.wakeLock'; // '0' = let the screen sleep; anything else (default) = keep it on
@@ -578,7 +577,10 @@ export default async function render(ctx) {
 
   function openSwap(ex) {
     let names = mergeSwapCandidates();
+    let eqFilter = 'All';
+    const currentEq = equipmentOf(ex.swappedFrom ?? ex.name);
     const search = h('input', { type: 'search', placeholder: 'Search 52+ exercises, or type your own', autocomplete: 'off', enterkeyhint: 'go', maxlength: 80, 'aria-label': 'Exercise' });
+    const eqRow = h('div', { class: 'chips scroll gy-lib-chips', role: 'group', 'aria-label': 'Filter by equipment' });
     const listEl = h('div', { class: 'list gy-swap-list' }, h('p', { class: 'small muted' }, 'Loading…'));
     const useBtn = h('button', { type: 'submit', class: 'btn btn-primary' }, icon('repeat'), 'Swap');
     let sheet = null;
@@ -587,33 +589,85 @@ export default async function render(ctx) {
       sheet?.close();
       swap(ex, to);
     };
-    // What trains the same muscles as the exercise of the template comes first.
+    // What trains the same muscles as the exercise of the template comes first — prioritizing OTHER equipment/methods.
     const muscles = musclesFor(ex.swappedFrom ?? ex.name)?.main ?? [];
     const alike = (n) => (musclesFor(n.name)?.main ?? []).some((m) => muscles.includes(m));
+    const eqOf = (n) => equipmentOf(n.name, n.equipment ?? null);
+    const otherMethod = (n) => {
+      const e = eqOf(n);
+      return Boolean(currentEq && e && e !== currentEq);
+    };
     const planned = (n) => d.exercises.some((x) => x.name.toLowerCase() === n.name.toLowerCase());
     const subOf = (n) => {
-      if (planned(n)) return 'Also in this workout';
-      if (n.lastDate) return `Last ${dateDay(n.lastDate)} · ${plural(n.sessions, 'session')}`;
-      if (n.inTemplate) return 'In a template, not done yet';
-      return ['Library', n.equipment, n.videoUrl ? 'video' : null].filter(Boolean).join(' · ');
+      const eq = eqOf(n);
+      if (planned(n)) return [eq, 'Also in this workout'].filter(Boolean).join(' · ');
+      if (n.lastDate) return [eq, `Last ${dateDay(n.lastDate)} · ${plural(n.sessions, 'session')}`].filter(Boolean).join(' · ');
+      if (n.inTemplate) return [eq, 'In a template, not done yet'].filter(Boolean).join(' · ');
+      return [eq || 'Library', n.videoUrl ? 'video' : null].filter(Boolean).join(' · ');
     };
-    const row = (n) =>
-      h(
+    const row = (n) => {
+      const eq = eqOf(n);
+      return h(
         'button',
         { type: 'button', class: 'list-item gy-swap-item', onclick: () => pick(n.name) },
-        h('div', { class: 'li-main' }, h('div', { class: 'li-title' }, n.name), h('div', { class: 'li-sub' }, subOf(n))),
+        h(
+          'div',
+          { class: 'li-main' },
+          h('div', { class: 'row wrap tight' }, h('span', { class: 'li-title' }, n.name), eq && alike(n) && otherMethod(n) && h('span', { class: 'badge protein' }, eq)),
+          h('div', { class: 'li-sub' }, subOf(n)),
+        ),
         icon('chevronRight'),
       );
+    };
+    function paintEqFilters() {
+      const avail = [...new Set(names.map(eqOf).filter(Boolean))];
+      const opts = [
+        { value: 'All', label: 'All methods' },
+        ...(currentEq ? [{ value: 'Other', label: `Not ${currentEq}` }] : []),
+        ...avail.map((e) => ({ value: e, label: e })),
+      ];
+      eqRow.replaceChildren(
+        ...opts.map((o) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: ['chip', eqFilter === o.value && 'on'],
+              onclick: () => {
+                eqFilter = o.value;
+                paintEqFilters();
+                paintList();
+              },
+            },
+            o.label,
+          ),
+        ),
+      );
+    }
     function paintList() {
       const q = search.value.trim().toLowerCase();
-      const items = names.filter((n) => n.name.toLowerCase() !== ex.name.toLowerCase() && (!q || `${n.name} ${n.category ?? ''} ${n.equipment ?? ''}`.toLowerCase().includes(q)));
-      const first = items.filter(alike);
-      const others = items.filter((n) => !first.includes(n)).slice(0, 60);
+      const items = names.filter((n) => {
+        if (n.name.toLowerCase() === ex.name.toLowerCase()) return false;
+        const eq = eqOf(n);
+        if (eqFilter === 'Other' && currentEq && eq === currentEq) return false;
+        if (eqFilter !== 'All' && eqFilter !== 'Other' && eq !== eqFilter) return false;
+        if (q && !`${n.name} ${n.category ?? ''} ${eq ?? ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const sameMuscles = items.filter(alike);
+      const diffEq = sameMuscles.filter(otherMethod);
+      const sameEq = sameMuscles.filter((n) => !diffEq.includes(n));
+      const others = items.filter((n) => !sameMuscles.includes(n)).slice(0, 60);
       const label = (text) => h('div', { class: 'section-label gy-swap-label' }, text);
       listEl.replaceChildren(
         ...(items.length
-          ? [...(first.length ? [label('Same muscles'), ...first.map(row)] : []), ...(first.length && others.length ? [label('Other exercises')] : []), ...others.map(row)]
-          : [h('p', { class: 'small muted' }, q ? `Nothing matches: tap Swap to do "${search.value.trim()}".` : 'No other exercises on this phone yet: type one above.')]),
+          ? [
+              ...(diffEq.length ? [label(currentEq ? `Same muscles · other than ${currentEq}` : 'Same muscles · other methods'), ...diffEq.map(row)] : []),
+              ...(sameEq.length ? [label(diffEq.length ? `Same muscles · ${currentEq || 'same method'}` : 'Same muscles'), ...sameEq.map(row)] : []),
+              ...((diffEq.length || sameEq.length) && others.length ? [label('Other exercises')] : []),
+              ...others.map(row),
+            ]
+          : [h('p', { class: 'small muted' }, q ? `Nothing matches: tap Swap to do "${search.value.trim()}".` : 'No exercises match this filter — switch to All methods or type one above.')]),
       );
     }
     search.addEventListener('input', paintList);
@@ -633,12 +687,14 @@ export default async function render(ctx) {
     );
     sheet = openSheet(
       `Swap ${ex.name}`,
-      h('div', { class: 'stack' }, h('p', { class: 'small muted' }, 'Machine busy? Swap in another exercise for this workout only — same-muscle matches from your history and the 52-exercise library appear first with form videos.'), form, listEl),
+      h('div', { class: 'stack' }, h('p', { class: 'small muted' }, 'Machine busy? Same-muscle alternatives using other equipment appear first, with form videos and cues.'), form, eqRow, listEl),
       { class: 'gy-swap-sheet' },
     );
+    paintEqFilters();
     if (names.length) paintList();
     Promise.all([refreshKnown().catch(() => {}), refreshCatalog().catch(() => {})]).then(() => {
       names = mergeSwapCandidates();
+      paintEqFilters();
       paintList();
     });
   }

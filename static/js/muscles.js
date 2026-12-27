@@ -67,6 +67,61 @@ export function musclesFor(name) {
   return null;
 }
 
+const EQUIPMENT_RULES = [
+  [/\b(barbell|ez[\s-]?bar|smith|landmine|trap bar|romanian deadlift|conventional deadlift|hip thrust|overhead press|front squat|back squat|skull crusher)\b/, 'Barbell'],
+  [/\b(dumbbell|db|goblet|bulgarian|arnold|hammer curl|incline curl|concentration curl)\b/, 'Dumbbell'],
+  [/\b(cable|pulldown|pushdown|push-down|face pull|rope|crossover|pallof|woodchop)\b/, 'Cable'],
+  [/\b(machine|hack squat|leg press|leg curl|leg extension|pec deck|pendulum|calf raise|abduct|adduct|assisted|lifefitness|hammer strength|preacher)\b/, 'Machine'],
+  [/\b(pull[\s-]?ups?|chin[\s-]?ups?|push[\s-]?ups?|dips?|plank|hanging|bodyweight|nordic|back extension|hyperextension|ab wheel|rollout|crunch)\b/, 'Bodyweight'],
+];
+
+/** Guess the training method / equipment for an exercise name (or keep an explicit catalog value). */
+export function equipmentOf(name, explicit = null) {
+  if (explicit) return explicit;
+  const n = String(name ?? '').toLowerCase();
+  for (const [re, eq] of EQUIPMENT_RULES) if (re.test(n)) return eq;
+  return null;
+}
+
+/**
+ * Find exercises from `candidates` that hit the same primary muscles as `exerciseName`, ranking alternative
+ * equipment / training methods first (e.g. Machine Chest Press → Dumbbell / Barbell / Cable / Bodyweight).
+ */
+export function alternativesFor(exerciseName, candidates, opts = {}) {
+  const target = musclesFor(exerciseName);
+  const currentEquipment = equipmentOf(exerciseName, opts.equipment ?? null);
+  if (!target?.main.length) return { currentEquipment, muscles: null, items: [] };
+  const targetMain = new Set(target.main);
+  const targetAlso = new Set(target.also);
+  const selfLower = String(exerciseName ?? '').trim().toLowerCase();
+  const preferDifferent = opts.preferDifferent !== false;
+
+  const scored = [];
+  for (const cand of candidates ?? []) {
+    const cName = String(cand?.name ?? '').trim();
+    if (!cName || cName.toLowerCase() === selfLower) continue;
+    const cm = musclesFor(cName);
+    if (!cm?.main.length) continue;
+    const sharedMain = cm.main.filter((m) => targetMain.has(m)).length;
+    if (!sharedMain) continue;
+    const exactMain = sharedMain === targetMain.size && cm.main.length === targetMain.size;
+    const sharedAlso = cm.also.filter((m) => targetAlso.has(m) || targetMain.has(m)).length;
+    const eq = equipmentOf(cName, cand.equipment ?? null);
+    const differentEquipment = Boolean(currentEquipment && eq && eq !== currentEquipment);
+    scored.push({ ...cand, equipment: eq ?? cand.equipment ?? null, differentEquipment, sharedMain, exactMain, sharedAlso });
+  }
+
+  scored.sort((a, b) => {
+    if (preferDifferent && a.differentEquipment !== b.differentEquipment) return a.differentEquipment ? -1 : 1;
+    if (a.exactMain !== b.exactMain) return a.exactMain ? -1 : 1;
+    if (a.sharedMain !== b.sharedMain) return b.sharedMain - a.sharedMain;
+    if (a.sharedAlso !== b.sharedAlso) return b.sharedAlso - a.sharedAlso;
+    return a.name.localeCompare(b.name);
+  });
+
+  return { currentEquipment, muscles: target, items: scored };
+}
+
 /** The groups people plan by; a set counts once per group. */
 const GROUPS = [
   ['Chest', ['chest']],

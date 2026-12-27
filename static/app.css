@@ -2200,6 +2200,29 @@ dialog.vp-view::backdrop { background: #000; }
 .gy-lib-add-bar { display: flex; gap: 8px; align-items: center; }
 .gy-lib-add-bar select { flex: 1; min-width: 0; }
 
+.gy-alt-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(11, 14, 19, 0.45);
+  border: 1px solid rgba(36, 45, 63, 0.7);
+}
+.gy-alt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gy-alt-chips { padding-bottom: 2px; }
+.gy-alt-chip { gap: 6px; }
+.gy-alt-eq {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--protein);
+}
+
 .gy-sched {
   border: 1px solid var(--border);
   border-radius: 14px;

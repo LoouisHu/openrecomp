@@ -183,3 +183,24 @@ test('public waitlist signup + admin one-click approve & email invite + dismiss'
   assert.equal(dismissed.status, 200);
   assert.equal(dismissed.data.entry.status, 'dismissed');
 });
+
+test('exercise alternatives: same primary muscles ranked with different equipment/methods first', async () => {
+  const { EXERCISE_LIBRARY } = await import('../src/exercise-catalog.ts');
+  const { alternativesFor, equipmentOf } = (await import(new URL('../static/js/muscles.js', import.meta.url).href)) as {
+    equipmentOf: (name: string, explicit?: string | null) => string | null;
+    alternativesFor: (name: string, list: typeof EXERCISE_LIBRARY) => { currentEquipment: string | null; items: (typeof EXERCISE_LIBRARY[number] & { differentEquipment: boolean })[] };
+  };
+
+  assert.equal(equipmentOf('Machine Chest Press'), 'Machine');
+  assert.equal(equipmentOf('Barbell Bench Press'), 'Barbell');
+  assert.equal(equipmentOf('Lat Pulldown'), 'Cable');
+  assert.equal(equipmentOf('Pull-ups'), 'Bodyweight');
+  assert.equal(equipmentOf('Bulgarian Split Squat'), 'Dumbbell');
+
+  for (const name of ['Machine Chest Press', 'Barbell Bench Press', 'Hack Squat', 'Lat Pulldown', 'Cable Tricep Pushdown', 'Romanian Deadlift']) {
+    const res = alternativesFor(name, EXERCISE_LIBRARY);
+    assert.ok(res.items.length >= 2, `${name} should have multiple same-muscle alternatives`);
+    assert.ok(res.items.every((x) => x.name.toLowerCase() !== name.toLowerCase()), 'never suggests itself');
+    assert.equal(res.items[0]!.differentEquipment, true, `${name}: top suggestion should use a different equipment/method (${res.items[0]!.name} · ${res.items[0]!.equipment})`);
+  }
+});
