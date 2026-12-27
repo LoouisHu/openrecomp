@@ -275,6 +275,7 @@ function settingSchema(spec: FieldSpec): JsonSchema {
   if (spec.kind === 'bool') return { type: 'boolean' };
   if (spec.kind === 'enum') return { type: 'string', enum: spec.values };
   if (spec.kind === 'day') return { type: ['string', 'null'], pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'YYYY-MM-DD; null clears.' };
+  if (spec.kind === 'str') return { type: 'string', maxLength: spec.maxLen, description: `Default "${spec.fallback}".` };
   return { type: spec.nullable ? [spec.kind === 'int' ? 'integer' : 'number', 'null'] : spec.kind === 'int' ? 'integer' : 'number', minimum: spec.min, maximum: spec.max };
 }
 
@@ -1073,6 +1074,102 @@ const TOOLS: Tool[] = [
       return googleHealth.wearablePage(days, dateArg(a));
     },
   ),
+  tool(
+    'recomp_list_workout_catalog',
+    'Browse workout schedules and exercise library',
+    READ,
+    'Browse the built-in 52-exercise library (with demo videos, cues, target rep ranges, and equipment) and curated workout schedules (Full Body A/B, Upper/Lower 4-Day, PPL, Barbell Foundations, Dumbbell Only, 2-Day Minimalist, Glutes & Lower). Filter exercises by category, equipment, or query.',
+    obj({
+      category: { type: 'string', description: 'Filter exercises by category (e.g. "Chest", "Back", "Legs", "Shoulders", "Arms", "Core").' },
+      equipment: { type: 'string', description: 'Filter exercises by equipment (e.g. "Barbell", "Dumbbell", "Machine", "Cable", "Bodyweight").' },
+      query: { type: 'string', maxLength: 60, description: 'Search exercise names or notes (case-insensitive).' },
+      includeSchedules: { type: 'boolean', description: 'Include the 8 curated workout schedules. Default true.' },
+    }),
+    (a) => {
+      const cat = workouts.workoutCatalog();
+      const category = typeof a.category === 'string' ? a.category.trim().toLowerCase() : '';
+      const equipment = typeof a.equipment === 'string' ? a.equipment.trim().toLowerCase() : '';
+      const query = typeof a.query === 'string' ? a.query.trim().toLowerCase() : '';
+      const exercises = cat.exercises.filter((e) => {
+        if (category && e.category.toLowerCase() !== category) return false;
+        if (equipment && e.equipment.toLowerCase() !== equipment) return false;
+        if (query && !`${e.name} ${e.notes} ${e.category} ${e.equipment}`.toLowerCase().includes(query)) return false;
+        return true;
+      });
+      const includeSchedules = boolArg(a, 'includeSchedules', true);
+      return {
+        categories: cat.categories,
+        equipment: cat.equipment,
+        exerciseCount: exercises.length,
+        exercises,
+        ...(includeSchedules ? { schedules: cat.schedules } : {}),
+      };
+    },
+  ),
+  tool(
+    'recomp_apply_workout_schedule',
+    'Apply curated workout schedule',
+    WRITE(false),
+    'Install one of the curated workout schedules (from recomp_list_workout_catalog) as the user\'s active templates. mode "replace" (default) swaps the active schedule while keeping past workout history intact; mode "add" appends the days alongside existing templates. Only call when the user asks to switch or add a schedule.',
+    obj(
+      {
+        scheduleId: { type: 'string', maxLength: 60, description: 'Schedule id from recomp_list_workout_catalog (e.g. "upper-lower-4", "ppl-3", "full-body-ab").' },
+        mode: { type: 'string', enum: ['replace', 'add'], description: 'Default "replace".' },
+        updateWeeklyGoal: { type: 'boolean', description: 'Update workoutsPerWeek setting to match the schedule. Default true.' },
+      },
+      ['scheduleId'],
+    ),
+    (a) => workouts.applySchedule(str(a.scheduleId, 'scheduleId', 60, true), { mode: a.mode, updateWeeklyGoal: a.updateWeeklyGoal }),
+  ),
+  tool(
+    'recomp_log_workout',
+    'Log workout session',
+    WRITE(false),
+    'Log a strength workout session with exercises and sets in one call (completed by default). Pass templateCode (e.g. "A" or "B") to link sets to an active template, or omit it for a custom session. Every set takes reps (required), optional weightKg (null for bodyweight), and optional isWarmup.',
+    obj(
+      {
+        date: S.date('Session day'),
+        templateCode: { type: 'string', maxLength: 20, description: 'Optional active template code like "A", "B", "U1".' },
+        name: { type: 'string', maxLength: 80, description: 'Optional session title when not using a template.' },
+        notes: { type: 'string', maxLength: 1000 },
+        complete: { type: 'boolean', description: 'Mark the session finished immediately. Default true.' },
+        exercises: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 30,
+          items: obj(
+            {
+              name: { type: 'string', maxLength: 80 },
+              sets: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 20,
+                items: obj(
+                  {
+                    weightKg: { type: ['number', 'null'], minimum: 0, maximum: 1000 },
+                    reps: { type: 'integer', minimum: 1, maximum: 500 },
+                    isWarmup: { type: 'boolean', description: 'Default false.' },
+                  },
+                  ['reps'],
+                ),
+              },
+            },
+            ['name', 'sets'],
+          ),
+        },
+      },
+      ['exercises'],
+    ),
+    (a) => {
+      const detail = workouts.logWorkout({ ...a, date: dateArg(a) });
+      return {
+        session: detail.session,
+        summary: detail.summary,
+        exercises: detail.exercises.map((e) => ({ name: e.name, sets: e.sets.map((s) => ({ weightKg: s.weightKg, reps: s.reps, isWarmup: s.isWarmup })), readyToProgress: e.readyToProgress })),
+        week: workouts.workoutsThisWeek(detail.session.sessionDate),
+      };
+    },
+  ),
 ];
 
 const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
@@ -1104,6 +1201,9 @@ const TOOL_FEATURE: Partial<Record<string, FeatureKey | 'foodOrShop'>> = {
   recomp_update_exercise: 'gym',
   recomp_add_exercise: 'gym',
   recomp_log_cardio: 'gym',
+  recomp_list_workout_catalog: 'gym',
+  recomp_apply_workout_schedule: 'gym',
+  recomp_log_workout: 'gym',
   recomp_get_metrics: 'body',
   recomp_log_metrics: 'body',
   recomp_list_photos: 'body',

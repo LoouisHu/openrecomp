@@ -150,8 +150,9 @@ test('reminders: an existing account keeps 9:00 for shot day, the owner gets 6:0
     d.prepare(`INSERT INTO settings (${cols.map((c) => c.name).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => (c.name === 'creatine_mode' ? 'single_5g' : 1)));
     const old = d.prepare('SELECT * FROM settings').get()!;
     migrate(d);
-    const { shot_reminder_hour, protein_reminder_hour, ...rest } = d.prepare('SELECT * FROM settings').get()!;
+    const { shot_reminder_hour, protein_reminder_hour, glp1_medication, ...rest } = d.prepare('SELECT * FROM settings').get()!;
     assert.equal(protein_reminder_hour, null);
+    assert.equal(glp1_medication, 'Mounjaro');
     assert.deepEqual(rest, { ...old });
     d.close();
     return shot_reminder_hour;

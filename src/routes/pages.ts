@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  addWaitlistEntry,
   checkNewPassword,
   consumeInviteToken,
   createInviteToken,
@@ -313,6 +314,21 @@ export async function postForgot(req: Req, res: Res): Promise<void> {
   }
   if (wantsJson) return json(res, 200, { ok: true, message: FORGOT_SENT });
   send(res, 200, forgotPage({ sent: true }));
+}
+
+/* ---------------- public waitlist ---------------- */
+
+const WAITLIST_OK = "You're on the waitlist! We'll email your personal invite link as soon as a spot opens.";
+
+/** POST /api/waitlist { email, name?, interest?, note? }: public same-origin signup for hosted access. */
+export async function postWaitlist(req: Req, res: Res): Promise<void> {
+  const ip = clientIp(req);
+  if (!rateLimit('waitlist-ip:' + ip, 8, 15 * 60_000)) {
+    return json(res, 429, { error: 'too many requests; try again in a few minutes' }, { 'Retry-After': '900' });
+  }
+  const body = await readJson(req, 8 * 1024);
+  addWaitlistEntry({ email: body.email, name: body.name, interest: body.interest, note: body.note });
+  json(res, 201, { ok: true, message: WAITLIST_OK });
 }
 
 /** Sections shown by a screen of another name (the router in static/app.js decides; this only announces the files early). */

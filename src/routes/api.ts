@@ -162,6 +162,37 @@ api.post('/api/admin/users/:id/invite', async (ctx) => {
   return issueLink(admin, user, purpose, b.sendEmail === undefined ? true : bool(b.sendEmail, 'sendEmail'));
 });
 
+api.get('/api/admin/waitlist', (ctx) => {
+  requireAdmin(ctx);
+  return { items: accounts.listWaitlist(), mailConfigured: mailConfigured() };
+});
+/** Approve a waitlist signup: creates the user with their requested preset, sends the 7-day invite email, and marks them invited. */
+api.post('/api/admin/waitlist/:id/approve', async (ctx) => {
+  const admin = requireAdmin(ctx);
+  const entry = accounts.getWaitlistEntry(id(ctx.params.id, 'waitlist entry'));
+  if (!entry) throw new HttpError(404, 'no such waitlist entry');
+  if (entry.status === 'invited' && entry.userId) throw badRequest('this waitlist request was already invited');
+  const b = await ctx.body();
+  const username = b.username ? b.username : accounts.uniqueUsernameFor(entry.name, entry.email);
+  const displayName = b.displayName ? b.displayName : (entry.name || String(username));
+  const user = accounts.createUser({
+    username,
+    email: entry.email,
+    displayName,
+    role: 'user',
+    features: b.features ?? accounts.featuresForInterest(entry.interest),
+    timeZone: b.timeZone,
+  });
+  ensureUserInitialized(user, { isOwner: false });
+  const link = await issueLink(admin, user, 'invite', b.sendEmail === undefined ? true : bool(b.sendEmail, 'sendEmail'));
+  const updated = accounts.markWaitlistInvited(entry.id, user.id);
+  return created(ctx, { user: adminUserView(user, accounts.pendingInvites()), entry: updated, ...link });
+});
+api.post('/api/admin/waitlist/:id/dismiss', (ctx) => {
+  requireAdmin(ctx);
+  return { entry: accounts.dismissWaitlistEntry(id(ctx.params.id, 'waitlist entry')) };
+});
+
 /* ---------------- dashboard, check-in, settings ---------------- */
 
 api.get('/api/dashboard', (ctx) => dashboard(dateParam(ctx), body.parseRange(ctx.query.get('range')), hourParam(ctx)));
@@ -385,7 +416,7 @@ const requireMounjaro = (ctx: Ctx): void => {
 };
 api.get('/api/mounjaro', (ctx) => {
   requireMounjaro(ctx);
-  return body.mounjaroPage(dateParam(ctx));
+  return { ...body.mounjaroPage(dateParam(ctx)), medication: getSettings().glp1Medication };
 });
 api.post('/api/mounjaro', async (ctx) => {
   requireMounjaro(ctx);

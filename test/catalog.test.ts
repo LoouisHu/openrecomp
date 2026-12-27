@@ -90,3 +90,96 @@ test('catalog API: list catalog, apply schedule (replace & add), sync weekly goa
   const missing = await call('POST', '/api/workouts/schedules/does-not-exist/apply', {});
   assert.equal(missing.status, 404);
 });
+
+test('mid-workout swap to a 52-exercise library entry carries over its demo video and how-to steps', async () => {
+  const cur = await call('GET', '/api/workouts');
+  const firstTpl = cur.data.templates[0];
+  const started = await call('POST', '/api/workouts/sessions', { templateId: firstTpl.id, date: '2026-12-21' });
+  assert.equal(started.status, 201);
+  const sid = started.data.session.id;
+  const ex0 = started.data.exercises[0];
+  // Swap to a library exercise not in this template (e.g. Bulgarian Split Squat)
+  const swapName = ex0.name === 'Bulgarian Split Squat' ? 'Goblet Squat' : 'Bulgarian Split Squat';
+  const swapped = await call('POST', `/api/workouts/sessions/${sid}/swap-exercise`, {
+    from: ex0.name,
+    to: swapName,
+    templateExerciseId: ex0.templateExerciseId,
+    sets: [{ weightKg: 20, reps: 10 }],
+  });
+  assert.equal(swapped.status, 200);
+  const moved = swapped.data.exercises.find((e: any) => e.name === swapName);
+  assert.ok(moved, 'swapped exercise present');
+  assert.match(moved.videoEmbedUrl, /^https:\/\/www\.youtube-nocookie\.com\/embed\/[A-Za-z0-9_-]{11}$/);
+  assert.ok(moved.howTo.length > 20, 'library how-to steps attached');
+  await call('DELETE', `/api/workouts/sessions/${sid}`);
+});
+
+test('GLP-1 medication setting: configurable name updates /api/mounjaro, dashboard, and nudges', async () => {
+  const upd = await call('PATCH', '/api/settings', { glp1Medication: 'Ozempic' });
+  assert.equal(upd.status, 200);
+  assert.equal(upd.data.glp1Medication, 'Ozempic');
+
+  const shot = await call('POST', '/api/mounjaro', { injectedAt: '2026-12-21', doseMg: 0.5, site: 'Abdomen Left' });
+  assert.equal(shot.status, 201);
+
+  const mj = await call('GET', '/api/mounjaro?date=2026-12-21');
+  assert.equal(mj.status, 200);
+  assert.equal(mj.data.medication, 'Ozempic');
+
+  const dash = await call('GET', '/api/dashboard?date=2026-12-21&hour=14');
+  assert.equal(dash.status, 200);
+  assert.equal(dash.data.mounjaro.medication, 'Ozempic');
+  const shotNudge = dash.data.nudges.find((n: any) => n.id === 'shot-window');
+  assert.ok(shotNudge, 'shot-window nudge present');
+  assert.equal(shotNudge.title, 'Ozempic day 0');
+});
+
+test('public waitlist signup + admin one-click approve & email invite + dismiss', async () => {
+  // Public POST /api/waitlist (no session cookie, same-origin header)
+  const bad = await fetch(srv.base + '/api/waitlist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: srv.base },
+    body: JSON.stringify({ email: 'not-an-email' }),
+  });
+  assert.equal(bad.status, 400);
+
+  const join1 = await fetch(srv.base + '/api/waitlist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: srv.base },
+    body: JSON.stringify({ email: 'friend@example.com', name: 'Robin', interest: 'gym' }),
+  });
+  assert.equal(join1.status, 201);
+  const join2 = await fetch(srv.base + '/api/waitlist', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: srv.base },
+    body: JSON.stringify({ email: 'spam@example.com', name: 'Skip Me', interest: 'food' }),
+  });
+  assert.equal(join2.status, 201);
+
+  const list = await call('GET', '/api/admin/waitlist');
+  assert.equal(list.status, 200);
+  assert.equal(list.data.items.length, 2);
+  const robin = list.data.items.find((x: any) => x.email === 'friend@example.com');
+  const spam = list.data.items.find((x: any) => x.email === 'spam@example.com');
+  assert.equal(robin.interest, 'gym');
+  assert.equal(robin.status, 'pending');
+
+  // Approve Robin: creates a gym-only user, issues invite URL, marks waitlist invited
+  const approved = await call('POST', `/api/admin/waitlist/${robin.id}/approve`, { sendEmail: true });
+  assert.equal(approved.status, 201);
+  assert.equal(approved.data.user.email, 'friend@example.com');
+  assert.equal(approved.data.user.features.gym, true);
+  assert.equal(approved.data.user.features.food, false);
+  assert.match(approved.data.inviteUrl, /\/invite\//);
+  assert.equal(approved.data.entry.status, 'invited');
+  assert.equal(approved.data.entry.userId, approved.data.user.id);
+
+  // Approving again fails cleanly
+  const again = await call('POST', `/api/admin/waitlist/${robin.id}/approve`, {});
+  assert.equal(again.status, 400);
+
+  // Dismiss spam entry
+  const dismissed = await call('POST', `/api/admin/waitlist/${spam.id}/dismiss`, {});
+  assert.equal(dismissed.status, 200);
+  assert.equal(dismissed.data.entry.status, 'dismissed');
+});

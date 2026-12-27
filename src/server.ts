@@ -26,7 +26,7 @@ import { handleNightmailWebhook } from './mail.ts';
 import { handleMcp } from './mcp.ts';
 import { onceKey, runOnce } from './once.ts';
 import { api } from './routes/api.ts';
-import { APP_SECTIONS, getAd, getApp, getForgot, getInvite, getLanding, getLogin, getPrivacy, getSso, postForgot, postInvite, postLogin, postLogout, serveStatic } from './routes/pages.ts';
+import { APP_SECTIONS, getAd, getApp, getForgot, getInvite, getLanding, getLogin, getPrivacy, getSso, postForgot, postInvite, postLogin, postLogout, postWaitlist, serveStatic } from './routes/pages.ts';
 import { ensureUserInitialized } from './seed.ts';
 import { startGoogleHealthSync } from './google-health.ts';
 import { startReminders } from './reminders.ts';
@@ -120,8 +120,8 @@ async function handle(req: Req, res: Res): Promise<void> {
     if (serveApk(req, res, route.slice('/download/'.length))) return;
     return send(res, 404, 'No Android build published yet.', 'text/plain; charset=utf-8', { 'Cache-Control': 'private, no-store' });
   }
-  // Account admin (/api/admin/users…) is part of the app's API (session cookie); the rest of /api/admin/ is the hub.
-  if (route.startsWith('/api/admin/') && !/^\/api\/admin\/users(\/|$)/.test(route)) return handleHub(req, res, route, method);
+  // Account admin (/api/admin/users… and /api/admin/waitlist…) is part of the app's API (session cookie); the rest of /api/admin/ is the hub.
+  if (route.startsWith('/api/admin/') && !/^\/api\/admin\/(users|waitlist)(\/|$)/.test(route)) return handleHub(req, res, route, method);
   // Bearer-only (no cookie), so it is no CSRF target: handled before the same-origin check.
   if (route === '/api/mcp') return handleMcp(req, res, method);
   // Signed by Nightmail, not sent by a browser: before the same-origin check too.
@@ -143,6 +143,7 @@ async function handle(req: Req, res: Res): Promise<void> {
   if (route === '/auth/sso' && method === 'GET') return getSso(req, res, url);
   if (route === '/forgot-password' && method === 'GET') return getForgot(res);
   if (route === '/auth/forgot-password' && method === 'POST') return postForgot(req, res);
+  if (route === '/api/waitlist' && method === 'POST') return postWaitlist(req, res);
   const link = /^\/(invite|auth\/invite)\/([\w-]{1,200})$/.exec(route);
   if (link) {
     if (link[1] === 'invite' && method === 'GET') return getInvite(res, link[2]!);

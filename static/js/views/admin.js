@@ -14,17 +14,125 @@ export default async function render(ctx) {
     ctx.root.replaceChildren(empty('alert', 'Admins only', 'Your account cannot manage other accounts.'));
     return;
   }
-  let data = await get('/api/admin/users');
+  const [usersData, wlData] = await Promise.all([get('/api/admin/users'), get('/api/admin/waitlist')]);
   if (!ctx.alive()) return;
+  const data = usersData;
+  let waitlist = wlData.items || [];
 
   const listHost = h('div', { class: 'list' });
+  const wlCardHost = h('div', {});
   const addBtn = h('button', { type: 'button', class: 'btn btn-primary', onclick: () => addUserSheet() }, icon('plus'), 'Add account');
   const mailNote = h('p', { class: 'small muted' });
+  const INTEREST_LABELS = { full: 'Full Recomp', gym: 'Gym only', food: 'Food & Body' };
+
+  function paintWaitlist() {
+    const pending = waitlist.filter((w) => w.status === 'pending');
+    const resolved = waitlist.filter((w) => w.status !== 'pending');
+    if (!waitlist.length) {
+      wlCardHost.replaceChildren();
+      return;
+    }
+    const pendingRows = pending.length
+      ? pending.map((w) => {
+          const approveBtn = h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-primary btn-sm',
+              onclick: () =>
+                busy(approveBtn, async () => {
+                  const r = await post(`/api/admin/waitlist/${w.id}/approve`, { sendEmail: true });
+                  data.users.push(r.user);
+                  waitlist = waitlist.map((x) => (x.id === w.id ? r.entry : x));
+                  paint();
+                  showLink(r.user, r);
+                }).catch(toastError),
+            },
+            icon('check'),
+            'Approve & email',
+          );
+          const dismissBtn = h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-ghost btn-sm',
+              onclick: () =>
+                busy(dismissBtn, async () => {
+                  const r = await post(`/api/admin/waitlist/${w.id}/dismiss`, {});
+                  waitlist = waitlist.map((x) => (x.id === w.id ? r.entry : x));
+                  paint();
+                  toast(`Dismissed ${w.email}`);
+                }).catch(toastError),
+            },
+            'Dismiss',
+          );
+          return h(
+            'div',
+            { class: 'list-item admin-user' },
+            h(
+              'div',
+              { class: 'li-main stack' },
+              h(
+                'div',
+                { class: 'row' },
+                h('span', { class: 'li-title' }, w.name || w.email),
+                h('span', { class: 'badge kcal' }, INTEREST_LABELS[w.interest] || 'Full Recomp'),
+                h('span', { class: 'badge warn' }, 'Waiting'),
+              ),
+              h('div', { class: 'li-sub' }, `${w.email} · requested ${when(w.createdAt)}`),
+              w.note && h('div', { class: 'li-sub' }, w.note),
+            ),
+            h('div', { class: 'li-end row' }, approveBtn, dismissBtn),
+          );
+        })
+      : [h('p', { class: 'small muted' }, 'No pending requests right now.')];
+
+    const pastBlock = resolved.length
+      ? h(
+          'details',
+          { class: 'mt-2' },
+          h('summary', { class: 'small muted' }, `Past requests (${resolved.length})`),
+          h(
+            'div',
+            { class: 'list mt-2' },
+            ...resolved.map((w) =>
+              h(
+                'div',
+                { class: 'list-item' },
+                h(
+                  'div',
+                  { class: 'li-main' },
+                  h(
+                    'div',
+                    { class: 'row' },
+                    h('span', { class: 'li-title' }, w.name || w.email),
+                    h('span', { class: `badge ${w.status === 'invited' ? 'protein' : ''}` }, w.status === 'invited' ? 'Invited' : 'Dismissed'),
+                  ),
+                  h('div', { class: 'li-sub' }, `${w.email} · ${w.invitedAt ? `invited ${when(w.invitedAt)}` : `requested ${when(w.createdAt)}`}`),
+                ),
+              ),
+            ),
+          ),
+        )
+      : null;
+
+    wlCardHost.replaceChildren(
+      card(
+        {
+          title: 'Waitlist',
+          hint: pending.length ? `${pending.length} waiting` : 'all caught up',
+        },
+        h('div', { class: 'list' }, ...pendingRows),
+        pastBlock,
+      ),
+    );
+  }
 
   function paint() {
     mailNote.textContent = data.mailConfigured
       ? 'Invites and reset links are emailed through Nightmail when an account has an email address; you can always copy the link too.'
       : 'Email is not configured on the server (RECOMP_NIGHTMAIL_KEY), so emails go to the outbox folder: copy the link and send it yourself.';
+    paintWaitlist();
     listHost.replaceChildren(...data.users.map(userRow));
   }
 
@@ -87,7 +195,7 @@ export default async function render(ctx) {
         h(
           'div',
           { class: 'admin-toggles' },
-          toggle(u, 'mounjaroEnabled', 'Mounjaro', u.mounjaroEnabled, 'Show Mounjaro tracking for this account'),
+          toggle(u, 'mounjaroEnabled', 'GLP-1 / Shots', u.mounjaroEnabled, 'Show GLP-1 / shot tracking for this account'),
           toggle(u, 'shopEnabled', 'Shop', u.shopEnabled, 'Show Shop & Pantry in the menu for this account'),
           toggle(u, 'active', 'Active', u.active, 'Disabled accounts cannot sign in'),
           toggle(u, 'role', 'Admin', u.role === 'admin', 'Admins manage accounts'),
@@ -185,7 +293,7 @@ export default async function render(ctx) {
         field('Username', username, 'Used to sign in: letters, digits, dots, dashes.'),
         field('Display name', displayName),
         field('Email (optional)', email, 'For the invite and for password resets.'),
-        h('label', { class: 'check' }, mounjaro, 'Mounjaro tracking'),
+        h('label', { class: 'check' }, mounjaro, 'GLP-1 / Shot tracking'),
         h('label', { class: 'check' }, shop, 'Shop & Pantry menu'),
         h('label', { class: 'check' }, admin, 'Admin (can manage accounts)'),
         h('label', { class: 'check' }, sendEmail, 'Email the invite (Nightmail)'),
@@ -199,6 +307,7 @@ export default async function render(ctx) {
   paint();
   ctx.root.replaceChildren(
     h('div', { class: 'page-head' }, h('h1', {}, 'Admin'), h('div', { class: 'sub' }, 'Accounts on this Recomp: each has its own private data.')),
+    wlCardHost,
     card({ title: 'Accounts', hint: `${data.users.filter((u) => u.active).length} active`, action: addBtn }, mailNote, listHost),
   );
 }

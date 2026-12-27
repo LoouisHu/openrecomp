@@ -35,6 +35,7 @@ export type Settings = {
   progressionUpperKg: number;
   progressionLowerKg: number;
   hydrationGoalMl: number;
+  glp1Medication: string;
   updatedAt: string;
 };
 
@@ -74,6 +75,7 @@ export const NEW_USER_SETTINGS: Omit<Settings, 'updatedAt'> = {
   progressionUpperKg: 2.5,
   progressionLowerKg: 5,
   hydrationGoalMl: 2500,
+  glp1Medication: 'Mounjaro',
 };
 
 export const DEFAULT_SETTINGS: Omit<Settings, 'updatedAt'> = NEW_USER_SETTINGS;
@@ -85,7 +87,12 @@ export function defaultSettingsForCurrentUser(): Omit<Settings, 'updatedAt'> {
   return NEW_USER_SETTINGS;
 }
 
-export type FieldSpec = { kind: 'num' | 'int'; min: number; max: number; nullable?: boolean } | { kind: 'day'; nullable: true } | { kind: 'bool' } | { kind: 'enum'; values: string[] };
+export type FieldSpec =
+  | { kind: 'num' | 'int'; min: number; max: number; nullable?: boolean }
+  | { kind: 'day'; nullable: true }
+  | { kind: 'bool' }
+  | { kind: 'enum'; values: string[] }
+  | { kind: 'str'; maxLen: number; fallback: string };
 
 /** What PATCH /api/settings (and the MCP tool recomp_update_settings) accepts, with sane bounds. */
 export const FIELDS: Record<keyof Omit<Settings, 'updatedAt'>, FieldSpec> = {
@@ -120,6 +127,7 @@ export const FIELDS: Record<keyof Omit<Settings, 'updatedAt'>, FieldSpec> = {
   progressionUpperKg: { kind: 'num', min: 0.25, max: 20 },
   progressionLowerKg: { kind: 'num', min: 0.25, max: 40 },
   hydrationGoalMl: { kind: 'int', min: 500, max: 10_000 },
+  glp1Medication: { kind: 'str', maxLen: 40, fallback: 'Mounjaro' },
 };
 
 /**
@@ -171,6 +179,14 @@ export function updateSettings(body: Record<string, unknown>): Settings {
       if (v === null || v === '') value = null;
       else if (!isDay(v)) throw badRequest(`${key} must be a date like 2026-12-13`);
       else value = v;
+    } else if (spec.kind === 'str') {
+      if (v === null || v === '') value = spec.fallback;
+      else if (typeof v !== 'string') throw badRequest(`${key} must be text`);
+      else {
+        const clean = v.trim().replace(/\s+/g, ' ');
+        if (clean.length > spec.maxLen) throw badRequest(`${key} is too long (max ${spec.maxLen} characters)`);
+        value = clean || spec.fallback;
+      }
     } else {
       if ((v === null || v === '') && spec.nullable) value = null;
       else {

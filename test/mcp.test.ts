@@ -128,7 +128,7 @@ test('initialize, notifications/initialized, ping, unknown method, bad JSON, bat
   );
 });
 
-test('tools/list: 41 tools with schemas and annotations', async () => {
+test('tools/list: 44 tools with schemas and annotations', async () => {
   const { result } = await rpc('tools/list');
   const names = result.tools.map((t: any) => t.name);
   assert.deepEqual(names, [
@@ -173,6 +173,9 @@ test('tools/list: 41 tools with schemas and annotations', async () => {
     'recomp_list_photos',
     'recomp_get_photo',
     'recomp_get_wearable',
+    'recomp_list_workout_catalog',
+    'recomp_apply_workout_schedule',
+    'recomp_log_workout',
   ]);
   for (const t of result.tools) {
     assert.ok(t.description.length > 40, t.name);
@@ -421,7 +424,7 @@ test('scripts/mcp-stdio.ts bridges stdio to the HTTP endpoint', async () => {
     assert.equal(init.result.serverInfo.name, 'recomp');
     send({ jsonrpc: '2.0', method: 'notifications/initialized' });
     send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    assert.equal((await waitFor(2)).result.tools.length, 41);
+    assert.equal((await waitFor(2)).result.tools.length, 44);
     send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'recomp_get_today', arguments: { date: DAY } } });
     const today = await waitFor(3);
     assert.equal(JSON.parse(today.result.content[0].text).today.totals.proteinG, 141);
@@ -926,4 +929,36 @@ test('recomp_list_photos / recomp_get_photo: metadata listing, filtering, image 
 
   bodyMod.deletePhoto(p1.id);
   bodyMod.deletePhoto(p2.id);
+});
+
+/* ---------------- workout catalog, apply schedule & log workout ---------------- */
+
+test('recomp_list_workout_catalog, recomp_apply_workout_schedule, recomp_log_workout', async () => {
+  const cat = await call('recomp_list_workout_catalog', { category: 'Chest', equipment: 'Dumbbell' });
+  assert.ok(cat.exerciseCount >= 2);
+  assert.ok(cat.exercises.every((e: any) => e.category === 'Chest' && e.equipment === 'Dumbbell'));
+  assert.ok(cat.schedules.length >= 8);
+
+  const applied = await call('recomp_apply_workout_schedule', { scheduleId: 'ppl-3', mode: 'replace', updateWeeklyGoal: true });
+  assert.deepEqual(applied.templates.map((t: any) => t.code), ['PUSH', 'PULL', 'LEGS']);
+
+  const logged = await call('recomp_log_workout', {
+    date: '2026-12-22',
+    templateCode: 'PUSH',
+    notes: 'Solid push day',
+    exercises: [
+      {
+        name: 'Incline Dumbbell Press',
+        sets: [
+          { weightKg: 20, reps: 10, isWarmup: true },
+          { weightKg: 30, reps: 10 },
+          { weightKg: 30, reps: 10 },
+        ],
+      },
+    ],
+  });
+  assert.equal(logged.session.templateCode, 'PUSH');
+  assert.ok(logged.session.completedAt);
+  assert.equal(logged.summary.workingSets, 2);
+  assert.equal(logged.summary.volumeKg, 600);
 });

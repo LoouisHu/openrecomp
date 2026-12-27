@@ -38,7 +38,7 @@ import {
 const ALL_TABS = [
   { key: 'daily', href: '/body', label: 'Daily log', icon: 'scale' },
   { key: 'progress', href: '/progress', label: 'Progress', icon: 'chart' },
-  { key: 'mounjaro', href: '/mounjaro', label: 'Mounjaro', icon: 'syringe' },
+  { key: 'mounjaro', href: '/mounjaro', label: 'GLP-1 / Shots', icon: 'syringe' },
   { key: 'photos', href: '/photos', label: 'Photos', icon: 'camera' },
 ];
 
@@ -677,19 +677,29 @@ async function progressTab(ctx, host) {
   );
 }
 
-/* ================================================================================================ Mounjaro */
+/* ================================================================================================ GLP-1 / Shots */
 
-const DOSES = [2.5, 5, 7.5, 10, 12.5, 15];
+const GLP1_PRESETS = [
+  { name: 'Mounjaro', doses: [2.5, 5, 7.5, 10, 12.5, 15] },
+  { name: 'Zepbound', doses: [2.5, 5, 7.5, 10, 12.5, 15] },
+  { name: 'Ozempic', doses: [0.25, 0.5, 1, 2] },
+  { name: 'Wegovy', doses: [0.25, 0.5, 1, 1.7, 2.4] },
+  { name: 'Retatrutide', doses: [1, 2, 4, 6, 8, 12] },
+];
+const DEFAULT_DOSES = [0.5, 1, 2.5, 5, 7.5, 10];
+const dosesForMed = (med) => GLP1_PRESETS.find((p) => p.name.toLowerCase() === String(med || '').toLowerCase())?.doses ?? DEFAULT_DOSES;
 const SITES = ['Abdomen Left', 'Abdomen Right', 'Thigh Left', 'Thigh Right', 'Upper Arm'];
 
 async function mounjaroTab(ctx, host) {
   async function show() {
     const data = await get(`/api/mounjaro${qs({ date: ctx.today })}`);
     if (!ctx.alive()) return;
+    const med = data.medication || 'Mounjaro';
+    const doses = dosesForMed(med);
     const last = data.status.lastShot;
     const nextSite = last && SITES.includes(last.site) ? SITES[(SITES.indexOf(last.site) + 1) % SITES.length] : null;
     host.replaceChildren(
-      statusStrip(data.status),
+      statusStrip(data.status, med),
       h(
         'div',
         { class: 'grid-2' },
@@ -697,23 +707,68 @@ async function mounjaroTab(ctx, host) {
           'div',
           { class: 'col' },
           card(
-            { title: 'Log injection', class: 'accent-mj' },
-            shotForm({ injectedAt: ctx.today, doseMg: last?.doseMg ?? 2.5, site: nextSite, appetiteScore: null, sideEffectScore: null, notes: '' }, ctx.today, 'Log injection', async (payload) => {
+            { title: `Log ${med} shot`, class: 'accent-mj' },
+            shotForm({ injectedAt: ctx.today, doseMg: last?.doseMg ?? doses[0], site: nextSite, appetiteScore: null, sideEffectScore: null, notes: '' }, ctx.today, 'Log injection', async (payload) => {
               await post('/api/mounjaro', payload);
               toast(`Logged ${fmt(payload.doseMg, 2)} mg`);
               await show();
-            }),
+            }, doses),
           ),
         ),
-        h('div', { class: 'col' }, correlationCard(data.correlation), historyCard(data.logs)),
+        h('div', { class: 'col' }, correlationCard(data.correlation), historyCard(data.logs, doses)),
       ),
     );
   }
 
-  function statusStrip(st) {
+  function openMedPicker(current) {
+    const input = h('input', { type: 'text', maxlength: 40, value: current, placeholder: 'e.g. Mounjaro, Ozempic, Wegovy…' });
+    const saveBtn = h('button', { type: 'submit', class: 'btn btn-primary btn-block' }, icon('check'), 'Save medication');
+    const sheet = openSheet(
+      'GLP-1 / Shot medication',
+      h(
+        'form',
+        {
+          class: 'stack',
+          onsubmit: (e) => {
+            e.preventDefault();
+            const val = input.value.trim() || 'Mounjaro';
+            busy(saveBtn, async () => {
+              await patch('/api/settings', { glp1Medication: val });
+              sheet.close();
+              toast(`Switched to ${val}`);
+              await show();
+            }).catch(toastError);
+          },
+        },
+        h('p', { class: 'small muted' }, 'Pick your medication so dose presets and appetite nudges match what you use.'),
+        h(
+          'div',
+          { class: 'chips' },
+          GLP1_PRESETS.map((p) =>
+            h(
+              'button',
+              {
+                type: 'button',
+                class: { chip: true, 'on-mj': p.name.toLowerCase() === current.toLowerCase() },
+                onclick: () => {
+                  input.value = p.name;
+                  input.focus();
+                },
+              },
+              p.name,
+            ),
+          ),
+        ),
+        field('Medication name', input, 'Shown on Today, Body and shot-window nudges.'),
+        saveBtn,
+      ),
+    );
+  }
+
+  function statusStrip(st, med) {
     const d = st.daysSinceLastShot;
     const last = st.lastShot;
-    const title = d == null ? 'No shot logged yet' : d === 0 ? 'Shot day (Day 0)' : `Day ${d} since last shot`;
+    const title = d == null ? `${med} · No shot logged yet` : d === 0 ? `${med} · Shot day (Day 0)` : `${med} · Day ${d} since last shot`;
     const sub = last
       ? [`Last ${fmt(last.doseMg, 2)} mg`, last.site || null, dateDay(last.injectedAt)].filter(Boolean).join(' · ') + (st.nextShotDue ? ` · next due ${relDay(st.nextShotDue, ctx.today)}` : '')
       : 'Log your first injection below to start the day counter.';
@@ -722,7 +777,12 @@ async function mounjaroTab(ctx, host) {
       { class: 'status-strip mj' },
       h('div', { class: 'ss-icon' }, icon('syringe')),
       h('div', { class: 'ss-main' }, h('div', { class: 'ss-title' }, title), h('div', { class: 'ss-sub' }, sub)),
-      st.totalShots ? h('span', { class: 'badge mj' }, plural(st.totalShots, 'shot')) : null,
+      h(
+        'div',
+        { class: 'row shrink-0' },
+        st.totalShots ? h('span', { class: 'badge mj' }, plural(st.totalShots, 'shot')) : null,
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', onclick: () => openMedPicker(med) }, icon('edit'), 'Medication'),
+      ),
     );
   }
 
@@ -755,7 +815,7 @@ async function mounjaroTab(ctx, host) {
     );
   }
 
-  function historyCard(logs) {
+  function historyCard(logs, doses) {
     if (!logs.length) return card({ title: 'Injection history' }, empty('syringe', 'No injections yet', 'Each shot you log appears here.'));
     return card(
       { title: 'Injection history', hint: plural(logs.length, 'shot') },
@@ -790,7 +850,7 @@ async function mounjaroTab(ctx, host) {
                         close();
                         toast('Injection updated');
                         await show();
-                      }),
+                      }, doses),
                     );
                     return sheet;
                   },
@@ -822,11 +882,11 @@ async function mounjaroTab(ctx, host) {
 }
 
 /** The injection form (create and edit). */
-function shotForm(init, today, submitLabel, onSubmit) {
+function shotForm(init, today, submitLabel, onSubmit, doses = DEFAULT_DOSES) {
   const state = { dose: init.doseMg ?? null, site: init.site || null, appetite: init.appetiteScore ?? null, side: init.sideEffectScore ?? null };
   const date = h('input', { type: 'date', value: init.injectedAt ?? today, max: today, required: true, 'aria-label': 'Injection date' });
-  const custom = unitInput('mg', { step: '0.25', min: 0.25, max: 30, placeholder: 'Custom', 'aria-label': 'Custom dose in mg', value: state.dose != null && !DOSES.includes(state.dose) ? state.dose : '' });
-  const doseChips = DOSES.map((d) =>
+  const custom = unitInput('mg', { step: '0.25', min: 0.25, max: 30, placeholder: 'Custom', 'aria-label': 'Custom dose in mg', value: state.dose != null && !doses.includes(state.dose) ? state.dose : '' });
+  const doseChips = doses.map((d) =>
     h(
       'button',
       {
@@ -835,7 +895,7 @@ function shotForm(init, today, submitLabel, onSubmit) {
         onclick: () => {
           state.dose = d;
           custom.input.value = '';
-          for (const [i, c] of doseChips.entries()) c.classList.toggle('on-mj', DOSES[i] === d);
+          for (const [i, c] of doseChips.entries()) c.classList.toggle('on-mj', doses[i] === d);
         },
       },
       `${fmt(d, 2)} mg`,

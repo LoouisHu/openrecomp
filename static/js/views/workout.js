@@ -9,7 +9,7 @@
  */
 import { del, get, localDate, patch, post } from '../api.js';
 import { buildQuery, busy, buzz, card, confirmTap, dateDay, empty, exerciseGuide, field, fmt, h, icon, numVal, openSheet, plural, segmented, toast, unitInput } from '../dom.js';
-import { extraExercise, finishOnPhone, keepNote, keepWorkout, knownExercises, loadWorkout, refreshKnown, swapOnPhone } from '../gym-store.js';
+import { catalogExercises, extraExercise, finishOnPhone, keepNote, keepWorkout, knownExercises, loadWorkout, refreshCatalog, refreshKnown, swapOnPhone } from '../gym-store.js';
 import { muscleStrip, musclesFor } from '../muscles.js';
 import { onOutbox, send, sentPath, settled, tempId } from '../outbox.js';
 import { openTrend, prOf, recap, setsText, withSets } from '../strength.js';
@@ -564,9 +564,21 @@ export default async function render(ctx) {
     toast(ex.swappedFrom && to.toLowerCase() === ex.swappedFrom.toLowerCase() ? `Back to ${to}` : `Swapped to ${to} for this workout`);
   }
 
+  function mergeSwapCandidates() {
+    const out = [...knownExercises()];
+    const seen = new Set(out.map((n) => n.name.toLowerCase()));
+    for (const c of catalogExercises()) {
+      const k = c.name.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ name: c.name, lastDate: null, sessions: 0, inTemplate: false, inLibrary: true, category: c.category, equipment: c.equipment, videoUrl: c.videoUrl });
+    }
+    return out;
+  }
+
   function openSwap(ex) {
-    let names = knownExercises();
-    const search = h('input', { type: 'search', placeholder: 'Search, or type a new exercise', autocomplete: 'off', enterkeyhint: 'go', maxlength: 80, 'aria-label': 'Exercise' });
+    let names = mergeSwapCandidates();
+    const search = h('input', { type: 'search', placeholder: 'Search 52+ exercises, or type your own', autocomplete: 'off', enterkeyhint: 'go', maxlength: 80, 'aria-label': 'Exercise' });
     const listEl = h('div', { class: 'list gy-swap-list' }, h('p', { class: 'small muted' }, 'Loading…'));
     const useBtn = h('button', { type: 'submit', class: 'btn btn-primary' }, icon('repeat'), 'Swap');
     let sheet = null;
@@ -579,18 +591,24 @@ export default async function render(ctx) {
     const muscles = musclesFor(ex.swappedFrom ?? ex.name)?.main ?? [];
     const alike = (n) => (musclesFor(n.name)?.main ?? []).some((m) => muscles.includes(m));
     const planned = (n) => d.exercises.some((x) => x.name.toLowerCase() === n.name.toLowerCase());
+    const subOf = (n) => {
+      if (planned(n)) return 'Also in this workout';
+      if (n.lastDate) return `Last ${dateDay(n.lastDate)} · ${plural(n.sessions, 'session')}`;
+      if (n.inTemplate) return 'In a template, not done yet';
+      return ['Library', n.equipment, n.videoUrl ? 'video' : null].filter(Boolean).join(' · ');
+    };
     const row = (n) =>
       h(
         'button',
         { type: 'button', class: 'list-item gy-swap-item', onclick: () => pick(n.name) },
-        h('div', { class: 'li-main' }, h('div', { class: 'li-title' }, n.name), h('div', { class: 'li-sub' }, planned(n) ? 'Also in this workout' : n.lastDate ? `Last ${dateDay(n.lastDate)} · ${plural(n.sessions, 'session')}` : 'In a template, not done yet')),
+        h('div', { class: 'li-main' }, h('div', { class: 'li-title' }, n.name), h('div', { class: 'li-sub' }, subOf(n))),
         icon('chevronRight'),
       );
     function paintList() {
       const q = search.value.trim().toLowerCase();
-      const items = names.filter((n) => n.name.toLowerCase() !== ex.name.toLowerCase() && (!q || n.name.toLowerCase().includes(q)));
+      const items = names.filter((n) => n.name.toLowerCase() !== ex.name.toLowerCase() && (!q || `${n.name} ${n.category ?? ''} ${n.equipment ?? ''}`.toLowerCase().includes(q)));
       const first = items.filter(alike);
-      const others = items.filter((n) => !first.includes(n)).slice(0, 40);
+      const others = items.filter((n) => !first.includes(n)).slice(0, 60);
       const label = (text) => h('div', { class: 'section-label gy-swap-label' }, text);
       listEl.replaceChildren(
         ...(items.length
@@ -615,21 +633,19 @@ export default async function render(ctx) {
     );
     sheet = openSheet(
       `Swap ${ex.name}`,
-      h('div', { class: 'stack' }, h('p', { class: 'small muted' }, 'Machine busy? Do another exercise in this workout only. The template stays as it is; the new exercise gets its own last sets and progression.'), form, listEl),
+      h('div', { class: 'stack' }, h('p', { class: 'small muted' }, 'Machine busy? Swap in another exercise for this workout only — same-muscle matches from your history and the 52-exercise library appear first with form videos.'), form, listEl),
       { class: 'gy-swap-sheet' },
     );
     if (names.length) paintList();
-    refreshKnown()
-      .catch(() => {})
-      .then(() => {
-        names = knownExercises();
-        paintList();
-      });
+    Promise.all([refreshKnown().catch(() => {}), refreshCatalog().catch(() => {})]).then(() => {
+      names = mergeSwapCandidates();
+      paintList();
+    });
   }
 
   /* ---------------- ad-hoc exercise ---------------- */
   function addExerciseCard() {
-    const known = h('datalist', { id: 'gy-known' }, knownExercises().map((x) => h('option', { value: x.name })));
+    const known = h('datalist', { id: 'gy-known' }, mergeSwapCandidates().map((x) => h('option', { value: x.name })));
     const name = h('input', { type: 'text', placeholder: 'e.g. Cable Face Pulls', autocomplete: 'off', enterkeyhint: 'done', maxlength: 80, list: 'gy-known', 'aria-label': 'Exercise to add' });
     const btn = h('button', { type: 'submit', class: 'btn' }, icon('plus'), 'Add');
     const form = h(

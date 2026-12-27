@@ -79,8 +79,11 @@ export function workoutCard(w, date) {
 /* ---------------- other exercises: to swap to, or to add ---------------- */
 
 let knownAt = -Infinity;
+let catalogAt = -Infinity;
 /** What this phone knows of every exercise done before or in a template: its last sets, records and settings. */
 export const knownExercises = () => read('exercises') ?? [];
+/** Built-in exercise library cached on this phone for mid-workout "machine busy" swaps (with demo videos & cues). */
+export const catalogExercises = () => read('catalog') ?? [];
 /** Ask the server for them again (now and then); true when there is something new. */
 export async function refreshKnown() {
   if (performance.now() - knownAt < 10 * 60_000 || pending()) return false;
@@ -88,6 +91,14 @@ export async function refreshKnown() {
   knownAt = performance.now();
   write('exercises', exercises);
   write('steps', steps);
+  return true;
+}
+/** Cache the 52-exercise library on the phone (video links, cues, equipment) for offline mid-workout swaps. */
+export async function refreshCatalog() {
+  if (performance.now() - catalogAt < 30 * 60_000 && catalogExercises().length) return false;
+  const { exercises } = await get('/api/workouts/catalog', { timeout: 8000 });
+  catalogAt = performance.now();
+  write('catalog', exercises ?? []);
   return true;
 }
 /** How much weight to add at a time to an exercise never done: as defaultIncrement() in src/analytics.ts. */
@@ -113,16 +124,18 @@ export function progressionOf({ targetSets, repMin, repMax }, stepKg, previous) 
 /** An exercise of a workout made on the phone, as sessionDetail() in src/workouts.ts gives it (without its sets). */
 function exerciseFor(name, target) {
   const k = knownExercises().find((x) => same(x.name, name));
+  const c = k ? null : catalogExercises().find((x) => same(x.name, name));
   const previous = k?.previous ?? null;
-  const progression = progressionOf(target, k?.stepKg ?? stepFor(name), previous);
+  const progression = progressionOf(target, k?.stepKg ?? c?.incrementKg ?? stepFor(name), previous);
+  const howTo = k?.howTo || (Array.isArray(c?.howTo) ? c.howTo.join('\n') : (c?.howTo ?? ''));
   return {
     ...target,
     name,
-    notes: k?.notes ?? '',
-    videoUrl: k?.videoUrl ?? '',
-    videoEmbedUrl: k?.videoEmbedUrl ?? '',
-    howTo: k?.howTo ?? '',
-    incrementKg: k?.incrementKg ?? null,
+    notes: k?.notes || c?.notes || '',
+    videoUrl: k?.videoUrl || c?.videoUrl || '',
+    videoEmbedUrl: k?.videoEmbedUrl || c?.videoEmbedUrl || '',
+    howTo,
+    incrementKg: k?.incrementKg ?? c?.incrementKg ?? null,
     previous,
     progression,
     readyToProgress: progression.readyToProgress,
@@ -133,9 +146,10 @@ function exerciseFor(name, target) {
 
 /** An exercise that is not in the workout's template. */
 export function extraExercise(name) {
-  const range = { targetSets: 1, repMin: 1, repMax: 1000 };
-  const ex = exerciseFor(name, range);
-  return { ...ex, id: 0, templateExerciseId: 0, swappedFrom: null, repMin: 0, repMax: 0, restSeconds: 90, notes: '', readyToProgress: false };
+  const c = catalogExercises().find((x) => same(x.name, name));
+  const range = { targetSets: 1, repMin: c?.repMin ?? 1, repMax: c?.repMax ?? 1000 };
+  const ex = exerciseFor(c?.name ?? name, range);
+  return { ...ex, id: 0, templateExerciseId: 0, swappedFrom: null, repMin: c?.repMin ?? 0, repMax: c?.repMax ?? 0, restSeconds: c?.restSeconds ?? 90, readyToProgress: false };
 }
 
 /**
@@ -147,12 +161,14 @@ export function swapOnPhone(d, ex, to) {
   const slotId = ex.templateExerciseId || 0;
   const slotName = slotId ? (ex.swappedFrom ?? ex.name) : null;
   const known = knownExercises().find((x) => same(x.name, to));
-  const name = slotName && same(slotName, to) ? slotName : (known?.name ?? to);
+  const cat = known ? null : catalogExercises().find((x) => same(x.name, to));
+  const name = slotName && same(slotName, to) ? slotName : (known?.name ?? cat?.name ?? to);
   let into = d.exercises.find((x) => same(x.name, name) && (slotId ? x.templateExerciseId === slotId : !x.swappedFrom));
   if (!into) {
     // The range of the slot counts for an exercise that has none of its own.
     const slot = ex.swappedFrom ? knownExercises().find((x) => same(x.name, slotName))?.settings : ex.repMax ? ex : null;
-    const { repMin, repMax, restSeconds } = known?.settings ?? slot ?? { repMin: 8, repMax: 12, restSeconds: 90 };
+    const catSettings = cat ? { repMin: cat.repMin, repMax: cat.repMax, restSeconds: cat.restSeconds } : null;
+    const { repMin, repMax, restSeconds } = known?.settings ?? slot ?? catSettings ?? { repMin: 8, repMax: 12, restSeconds: 90 };
     into = slotId
       ? { ...exerciseFor(name, { targetSets: ex.targetSets, repMin, repMax, restSeconds }), id: slotId, templateId: ex.templateId, sortOrder: ex.sortOrder, templateExerciseId: slotId, swappedFrom: same(name, slotName) ? null : slotName }
       : extraExercise(name);

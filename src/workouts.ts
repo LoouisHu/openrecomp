@@ -472,25 +472,33 @@ function templateExerciseNamed(name: string): TemplateExercise | null {
   return r ? exerciseRow(r) : null;
 }
 
+/** A catalog exercise with this name (case-insensitive), so swapped/extra exercises still get demo videos and cues. */
+const CATALOG_BY_NAME = new Map(EXERCISE_LIBRARY.map((e) => [e.name.toLowerCase(), e]));
+function catalogExerciseNamed(name: string) {
+  return CATALOG_BY_NAME.get(name.trim().toLowerCase()) ?? null;
+}
+
 /**
- * What a swapped-in exercise is aimed at: its own template settings when it is in a template, else the rep range
- * and rest of the slot it replaces (or 8–12 for an extra exercise).
+ * What a swapped-in exercise is aimed at: its own template settings when it is in a template, else its entry in the
+ * exercise library, else the rep range and rest of the slot it replaces (or 8–12 for an extra exercise).
  */
 function swapTarget(slot: TemplateExercise | null, name: string, setCount: number): TemplateExercise {
   const like = templateExerciseNamed(name);
+  const cat = like ? null : catalogExerciseNamed(name);
+  const videoUrl = like?.videoUrl || cat?.videoUrl || '';
   return {
     id: slot?.id ?? 0,
     templateId: slot?.templateId ?? 0,
     name,
     targetSets: slot?.targetSets ?? Math.max(1, setCount),
-    repMin: like?.repMin ?? slot?.repMin ?? 8,
-    repMax: like?.repMax ?? slot?.repMax ?? 12,
-    restSeconds: like?.restSeconds ?? slot?.restSeconds ?? 90,
-    notes: like?.notes ?? '',
-    videoUrl: like?.videoUrl ?? '',
-    videoEmbedUrl: like?.videoEmbedUrl ?? '',
-    howTo: like?.howTo ?? '',
-    incrementKg: like?.incrementKg ?? null,
+    repMin: like?.repMin ?? slot?.repMin ?? cat?.repMin ?? 8,
+    repMax: like?.repMax ?? slot?.repMax ?? cat?.repMax ?? 12,
+    restSeconds: like?.restSeconds ?? slot?.restSeconds ?? cat?.restSeconds ?? 90,
+    notes: like?.notes || cat?.notes || '',
+    videoUrl,
+    videoEmbedUrl: like?.videoEmbedUrl || (videoUrl ? videoEmbedUrl(videoUrl) : ''),
+    howTo: like?.howTo || (cat?.howTo ?? ''),
+    incrementKg: like?.incrementKg ?? cat?.incrementKg ?? null,
     sortOrder: slot?.sortOrder ?? 1000,
   };
 }
@@ -571,6 +579,8 @@ export function sessionDetail(id: number) {
   for (const name of extraNames) {
     const own = sets.filter((s) => !used.has(s.id) && s.exerciseName === name);
     const previous = previousPerformance(name, id, finished);
+    const cat = catalogExerciseNamed(name);
+    const vUrl = cat?.videoUrl ?? '';
     exercises.push({
       swappedFrom: null,
       pr: exerciseBests(name, session),
@@ -579,17 +589,17 @@ export function sessionDetail(id: number) {
       templateExerciseId: 0,
       name,
       targetSets: own.length,
-      repMin: 0,
-      repMax: 0,
-      restSeconds: 90,
-      notes: '',
-      videoUrl: '',
-      videoEmbedUrl: '',
-      howTo: '',
-      incrementKg: null,
+      repMin: cat?.repMin ?? 0,
+      repMax: cat?.repMax ?? 0,
+      restSeconds: cat?.restSeconds ?? 90,
+      notes: cat?.notes ?? '',
+      videoUrl: vUrl,
+      videoEmbedUrl: vUrl ? videoEmbedUrl(vUrl) : '',
+      howTo: cat?.howTo ?? '',
+      incrementKg: cat?.incrementKg ?? null,
       sortOrder: 1000,
       previous,
-      progression: progression({ name, targetSets: own.length || 1, repMin: 1, repMax: 1000 }, previous?.sets ?? null, increments()),
+      progression: progression({ name, targetSets: own.length || 1, repMin: cat?.repMin ?? 1, repMax: cat?.repMax ?? 1000 }, previous?.sets ?? null, increments()),
       readyToProgress: false,
       sets: own,
     });
@@ -888,6 +898,80 @@ export function createCardioSession(date: string, notes = 'Cardio'): Session {
     str(notes, 'notes', 1000),
   );
   return getSessionRow(lastInsertRowid);
+}
+
+/**
+ * Log a full workout session in one call (e.g. from an AI assistant via MCP): creates a session (completed by
+ * default) and records all working/warm-up sets, linking them to the matching template exercises when templateCode is given.
+ */
+export function logWorkout(body: Record<string, unknown>) {
+  const sessionDate = body.date == null || body.date === '' ? localDay() : day(body.date, 'date');
+  const complete = body.complete == null ? true : bool(body.complete, 'complete');
+  if (!complete && activeSessionRow()) throw new HttpError(409, 'a workout is already in progress; finish it or log with complete: true');
+  const notes = body.notes == null ? '' : str(body.notes, 'notes', 1000);
+  if (!Array.isArray(body.exercises) || !body.exercises.length) throw badRequest('exercises must be a non-empty list');
+  if (body.exercises.length > 30) throw badRequest('at most 30 exercises per workout');
+
+  let tpl: (Template & { exercises: TemplateExercise[] }) | null = null;
+  if (body.templateCode != null && String(body.templateCode).trim() !== '') {
+    const code = str(body.templateCode, 'templateCode', 20, true).toUpperCase();
+    tpl = listTemplates().find((t) => t.code.toUpperCase() === code) ?? null;
+    if (!tpl) throw notFound(`no active workout template with code ${code}`);
+  }
+  const tplName = body.name != null && String(body.name).trim() !== '' ? str(body.name, 'name', 80, true) : (tpl?.name ?? 'Custom workout');
+  const tplCode = tpl?.code ?? '';
+
+  type NormalizedEx = { name: string; templateExerciseId: number | null; sets: { weightKg: number | null; reps: number; isWarmup: boolean }[] };
+  const normalized: NormalizedEx[] = body.exercises.map((raw, i) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw badRequest(`exercises[${i}] must be an object`);
+    const ex = raw as Record<string, unknown>;
+    const name = str(ex.name, `exercises[${i}].name`, 80, true);
+    if (!Array.isArray(ex.sets) || !ex.sets.length) throw badRequest(`exercises[${i}].sets must be a non-empty list`);
+    if (ex.sets.length > 20) throw badRequest(`exercises[${i}].sets: at most 20 sets`);
+    const matched = tpl?.exercises.find((te) => te.name.toLowerCase() === name.toLowerCase()) ?? null;
+    const sets = ex.sets.map((sRaw, j) => {
+      if (!sRaw || typeof sRaw !== 'object' || Array.isArray(sRaw)) throw badRequest(`exercises[${i}].sets[${j}] must be an object`);
+      const s = sRaw as Record<string, unknown>;
+      const reps = int(s.reps, `exercises[${i}].sets[${j}].reps`, { min: 1, max: 500 });
+      const weightKg = s.weightKg == null ? null : numOrNull(s.weightKg, `exercises[${i}].sets[${j}].weightKg`, { min: 0, max: 1000 });
+      const isWarmup = s.isWarmup == null ? false : bool(s.isWarmup, `exercises[${i}].sets[${j}].isWarmup`);
+      return { weightKg, reps, isWarmup };
+    });
+    return { name: matched?.name ?? name, templateExerciseId: matched?.id ?? null, sets };
+  });
+
+  const sessionId = tx(() => {
+    const now = nowIso();
+    const { lastInsertRowid } = run(
+      'INSERT INTO workout_sessions (template_id, template_code, template_name, session_date, started_at, completed_at, notes) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      tpl?.id ?? null,
+      tplCode,
+      tplName,
+      sessionDate,
+      now,
+      complete ? now : null,
+      notes,
+    );
+    for (const ex of normalized) {
+      let setNum = 1;
+      for (const s of ex.sets) {
+        run(
+          'INSERT INTO workout_sets (session_id, template_exercise_id, exercise_name, set_number, weight_kg, reps, is_warmup, completed, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)',
+          lastInsertRowid,
+          ex.templateExerciseId,
+          ex.name,
+          setNum++,
+          s.weightKg,
+          s.reps,
+          s.isWarmup ? 1 : 0,
+          now,
+        );
+      }
+    }
+    return lastInsertRowid;
+  });
+
+  return sessionDetail(sessionId);
 }
 
 /** Estimated one-rep max (Epley): weight × (1 + reps / 30); a single is its own weight. */

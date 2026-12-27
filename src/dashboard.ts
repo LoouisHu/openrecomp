@@ -21,7 +21,7 @@ export function dashboard(date: string, range: Range, hour: number | null, now =
   const foods = listFoods();
   const usualAmounts = usualFoods(date, foods, []).servings;
   const mjOn = mounjaroOn();
-  const mounjaro = mjOn ? mounjaroStatus(date) : null;
+  const mounjaro = mjOn ? { ...mounjaroStatus(date), medication: s.glp1Medication } : null;
   const supplements = daySupplements(date);
   const active = activeSessionRow();
   const last = lastCompletedSession();
@@ -66,6 +66,7 @@ export function dashboard(date: string, range: Range, hour: number | null, now =
       now,
       daysSinceLastShot: mounjaro?.daysSinceLastShot ?? null,
       onMounjaro: mjOn,
+      glp1Name: s.glp1Medication,
       trackFood: featureOn('food'),
       trackHydration: featureOn('hydration'),
       supplements,

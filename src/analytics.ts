@@ -528,8 +528,10 @@ export type NudgeInput = {
   foods: FoodLite[];
   now: number;
   daysSinceLastShot?: number | null;
-  /** Whether the account tracks Mounjaro (default true). Off: no shot nudges, and the under-eating ones never mention it. */
+  /** Whether the account tracks Mounjaro / GLP-1 shots (default true). Off: no shot nudges, and the under-eating ones never mention it. */
   onMounjaro?: boolean;
+  /** Name of the GLP-1 / weekly shot medication shown in nudges (default 'Mounjaro'). */
+  glp1Name?: string;
   /** Whether the account tracks food/macros (default true). Off: skips calorie and protein nudges. */
   trackFood?: boolean;
   /** Whether the account tracks hydration (default true). Off: skips fluid reminders. */
@@ -544,7 +546,7 @@ export type NudgeInput = {
  * A gentle drink reminder, or null. From 16:00 when under half the goal; in the first days after a Mounjaro shot
  * (Day 0–2, when appetite and thirst are both muted and nausea is likelier) already from 12:00 when under a third.
  */
-export function hydrationNudge(localHour: number | null, h: { totalMl: number; goalMl: number } | undefined, daysSinceLastShot?: number | null): Nudge | null {
+export function hydrationNudge(localHour: number | null, h: { totalMl: number; goalMl: number } | undefined, daysSinceLastShot?: number | null, glp1Name = 'Mounjaro'): Nudge | null {
   if (localHour == null || !h || h.goalMl <= 0) return null;
   const shotWindow = daysSinceLastShot != null && daysSinceLastShot >= 0 && daysSinceLastShot <= 2;
   const late = localHour >= 16 && h.totalMl < h.goalMl * 0.5;
@@ -557,7 +559,7 @@ export function hydrationNudge(localHour: number | null, h: { totalMl: number; g
     level: 'info',
     title: `${litres(left)} to drink today`,
     message: shotWindow
-      ? `${litres(h.totalMl)} of ${litres(h.goalMl)} so far. On Mounjaro day ${daysSinceLastShot} thirst is easy to miss and fluids help with nausea and constipation: keep a glass of water close.`
+      ? `${litres(h.totalMl)} of ${litres(h.goalMl)} so far. On ${glp1Name} day ${daysSinceLastShot} thirst is easy to miss and fluids help with nausea and constipation: keep a glass of water close.`
       : `${litres(h.totalMl)} of ${litres(h.goalMl)} so far. A glass of water now and one with dinner gets you most of the way.`,
   };
 }
@@ -590,10 +592,11 @@ export function nudges(input: NudgeInput): Nudge[] {
   const proteinLeft = Math.round(t.proteinTarget - totals.proteinG);
 
   const onMj = input.onMounjaro !== false;
+  const glp1 = input.glp1Name?.trim() || 'Mounjaro';
   const trackFood = input.trackFood !== false;
   const trackHydration = input.trackHydration !== false;
   if (trackFood) {
-    // 1. Several low days in a row (the strongest signal, shown first; on Mounjaro the usual cause).
+    // 1. Several low days in a row (the strongest signal, shown first; on GLP-1 the usual cause).
     const multi = multiDayCheck(input.date, input.previousDays, t);
     if (multi.flagged) {
       const parts: string[] = [];
@@ -603,7 +606,7 @@ export function nudges(input: NudgeInput): Nudge[] {
         id: 'multi-day-under',
         level: 'alert',
         title: `${multi.underDays} of the last ${multi.checkedDays} days were low`,
-        message: `${parts.join(', ')}. ${onMj ? 'On Mounjaro, eating' : 'Eating'} this little for several days raises the risk of losing muscle along with fat. Today, put protein first and aim for at least ${fmt(t.lowKcalThreshold)} kcal.`,
+        message: `${parts.join(', ')}. ${onMj ? `On ${glp1}, eating` : 'Eating'} this little for several days raises the risk of losing muscle along with fat. Today, put protein first and aim for at least ${fmt(t.lowKcalThreshold)} kcal.`,
       });
     }
 
@@ -617,7 +620,7 @@ export function nudges(input: NudgeInput): Nudge[] {
           id: 'late-day-low-intake',
           level: veryLowKcal || lowProtein ? 'alert' : 'warn',
           title: 'Still a lot left to eat today',
-          message: `You're at ${fmt(totals.kcal)} kcal and ${Math.round(totals.proteinG)} g protein. ${onMj ? 'Mounjaro can quiet your appetite, so go' : 'Go'} protein-first: an easy shake, skyr or quark gets you closer without feeling stuffed.`,
+          message: `You're at ${fmt(totals.kcal)} kcal and ${Math.round(totals.proteinG)} g protein. ${onMj ? `${glp1} can quiet your appetite, so go` : 'Go'} protein-first: an easy shake, skyr or quark gets you closer without feeling stuffed.`,
           suggestions: quickProteinSuggestions(input.foods, input.now, Math.max(0, proteinLeft)),
         });
       }
@@ -643,7 +646,7 @@ export function nudges(input: NudgeInput): Nudge[] {
     out.push({
       id: 'shot-window',
       level: 'info',
-      title: `Mounjaro day ${d}`,
+      title: `${glp1} day ${d}`,
       message: 'Appetite is often lowest in the first days after a shot. Plan easy, protein-dense foods (shakes, skyr, quark, eggs) and drink enough.',
     });
   }
@@ -652,7 +655,7 @@ export function nudges(input: NudgeInput): Nudge[] {
   out.push(...supplementNudges(localHour, input.supplements));
 
   // 6. Fluids, late in the day (earlier in the days after a shot).
-  const water = trackHydration ? hydrationNudge(localHour, input.hydration, d) : null;
+  const water = trackHydration ? hydrationNudge(localHour, input.hydration, d, glp1) : null;
   if (water) out.push(water);
   return out;
 }

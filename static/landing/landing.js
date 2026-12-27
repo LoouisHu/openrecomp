@@ -60,3 +60,56 @@ if (btn) {
     }
   });
 }
+
+/* Waitlist signup form on the Hosted Open Recomp card. */
+const wlForm = document.getElementById('lp-waitlist-form');
+const wlEmail = document.getElementById('lp-wl-email');
+const wlName = document.getElementById('lp-wl-name');
+const wlSubmit = document.getElementById('lp-wl-submit');
+const wlMsg = document.getElementById('lp-wl-msg');
+
+function showWaitlistMsg(text, kind) {
+  if (!wlMsg) return;
+  wlMsg.textContent = text;
+  wlMsg.hidden = false;
+  wlMsg.classList.toggle('is-ok', kind === 'ok');
+  wlMsg.classList.toggle('is-err', kind === 'err');
+}
+
+if (wlForm && wlEmail && wlSubmit) {
+  wlForm.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const email = wlEmail.value.trim();
+    const name = wlName ? wlName.value.trim() : '';
+    const interest = wlForm.querySelector('input[name="interest"]:checked')?.value || 'full';
+    if (!email || !email.includes('@')) {
+      showWaitlistMsg('Please enter a valid email address.', 'err');
+      wlEmail.focus();
+      return;
+    }
+    wlSubmit.disabled = true;
+    wlSubmit.textContent = 'Joining…';
+    if (wlMsg) wlMsg.hidden = true;
+    try {
+      const r = await fetch('/api/waitlist', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ email, name, interest }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        showWaitlistMsg(data.error || 'Could not join right now. Please try again.', 'err');
+        wlSubmit.disabled = false;
+        wlSubmit.textContent = 'Join the waitlist';
+        return;
+      }
+      showWaitlistMsg(data.message || "You're on the waitlist! We'll email your invite link soon.", 'ok');
+      wlForm.classList.add('is-done');
+      wlSubmit.textContent = 'On the waitlist ✓';
+    } catch {
+      showWaitlistMsg('Network error — please try again in a moment.', 'err');
+      wlSubmit.disabled = false;
+      wlSubmit.textContent = 'Join the waitlist';
+    }
+  });
+}

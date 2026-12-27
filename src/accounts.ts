@@ -119,6 +119,17 @@ const SCHEMA = `
     event_id TEXT PRIMARY KEY,
     received_at TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS waitlist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    name TEXT NOT NULL DEFAULT '',
+    interest TEXT NOT NULL DEFAULT 'full' CHECK (interest IN ('full', 'gym', 'food')),
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'invited', 'dismissed')),
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL,
+    invited_at TEXT
+  );
 `;
 
 /* ---------------- the database ---------------- */
@@ -630,4 +641,129 @@ export function recordWebhookEvent(eventId: string, now = Date.now()): boolean {
   const added = q.run('INSERT OR IGNORE INTO webhook_events (event_id, received_at) VALUES (?, ?)', eventId.slice(0, 200), nowIso(now)).changes === 1;
   if (added && Math.random() < 0.02) q.run('DELETE FROM webhook_events WHERE received_at < ?', nowIso(now - 30 * 86_400_000));
   return added;
+}
+
+/* ---------------- public waitlist ---------------- */
+
+export const WAITLIST_INTERESTS = ['full', 'gym', 'food'] as const;
+export type WaitlistInterest = (typeof WAITLIST_INTERESTS)[number];
+export type WaitlistStatus = 'pending' | 'invited' | 'dismissed';
+
+export type WaitlistEntry = {
+  id: number;
+  email: string;
+  name: string;
+  interest: WaitlistInterest;
+  note: string;
+  status: WaitlistStatus;
+  userId: number | null;
+  createdAt: string;
+  invitedAt: string | null;
+};
+
+function toWaitlist(r: Row): WaitlistEntry {
+  const interest = WAITLIST_INTERESTS.includes(r.interest as WaitlistInterest) ? (r.interest as WaitlistInterest) : 'full';
+  const status: WaitlistStatus = r.status === 'invited' || r.status === 'dismissed' ? r.status : 'pending';
+  return {
+    id: Number(r.id),
+    email: String(r.email),
+    name: String(r.name ?? ''),
+    interest,
+    note: String(r.note ?? ''),
+    status,
+    userId: r.user_id == null ? null : Number(r.user_id),
+    createdAt: String(r.created_at),
+    invitedAt: (r.invited_at as string | null) ?? null,
+  };
+}
+
+export function featuresForInterest(interest: WaitlistInterest): UserFeatures {
+  if (interest === 'gym') {
+    return { food: false, gym: true, body: false, health: false, hydration: false, shop: false, mounjaro: false };
+  }
+  if (interest === 'food') {
+    return { food: true, gym: false, body: true, health: true, hydration: true, shop: false, mounjaro: false };
+  }
+  return { ...DEFAULT_FEATURES };
+}
+
+export function addWaitlistEntry(input: { email: unknown; name?: unknown; interest?: unknown; note?: unknown }, now = Date.now()): { entry: WaitlistEntry | null; status: 'created' | 'existing' | 'existing_user' } {
+  const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
+  if (!validEmail(email)) throw badRequest('enter a valid email address');
+  const name = typeof input.name === 'string' ? input.name.trim().replace(/\s+/g, ' ').slice(0, 80) : '';
+  const rawInterest = typeof input.interest === 'string' ? input.interest.trim().toLowerCase() : 'full';
+  const interest: WaitlistInterest = WAITLIST_INTERESTS.includes(rawInterest as WaitlistInterest) ? (rawInterest as WaitlistInterest) : 'full';
+  const note = typeof input.note === 'string' ? input.note.trim().replace(/\s+/g, ' ').slice(0, 300) : '';
+
+  if (q.get('SELECT id FROM users WHERE email = ?', email)) {
+    return { entry: null, status: 'existing_user' };
+  }
+  const existing = q.get('SELECT * FROM waitlist WHERE email = ?', email);
+  if (existing) {
+    if (existing.status === 'pending') {
+      q.run(
+        'UPDATE waitlist SET name = ?, interest = ?, note = ? WHERE id = ?',
+        name || String(existing.name ?? ''),
+        interest,
+        note || String(existing.note ?? ''),
+        Number(existing.id),
+      );
+    }
+    return { entry: toWaitlist(q.get('SELECT * FROM waitlist WHERE id = ?', Number(existing.id))!), status: 'existing' };
+  }
+  const id = q.run(
+    "INSERT INTO waitlist (email, name, interest, note, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+    email,
+    name,
+    interest,
+    note,
+    nowIso(now),
+  ).lastInsertRowid;
+  return { entry: toWaitlist(q.get('SELECT * FROM waitlist WHERE id = ?', id)!), status: 'created' };
+}
+
+export function listWaitlist(): WaitlistEntry[] {
+  return q
+    .all("SELECT * FROM waitlist ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'invited' THEN 1 ELSE 2 END, id DESC")
+    .map(toWaitlist);
+}
+
+export function getWaitlistEntry(id: number): WaitlistEntry | undefined {
+  if (!Number.isSafeInteger(id) || id <= 0) return undefined;
+  const r = q.get('SELECT * FROM waitlist WHERE id = ?', id);
+  return r ? toWaitlist(r) : undefined;
+}
+
+export function markWaitlistInvited(id: number, userId: number, now = Date.now()): WaitlistEntry {
+  const r = q.run("UPDATE waitlist SET status = 'invited', user_id = ?, invited_at = ? WHERE id = ?", userId, nowIso(now), id);
+  if (!r.changes) throw notFound('no such waitlist entry');
+  return getWaitlistEntry(id)!;
+}
+
+export function dismissWaitlistEntry(id: number): WaitlistEntry {
+  const r = q.run("UPDATE waitlist SET status = 'dismissed' WHERE id = ?", id);
+  if (!r.changes) throw notFound('no such waitlist entry');
+  return getWaitlistEntry(id)!;
+}
+
+/** Suggest a clean, unused username from a waitlist person's name or email local-part. */
+export function uniqueUsernameFor(name: string, email: string): string {
+  const fromName = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '')
+    .replace(/^[^a-z0-9]+/, '');
+  const fromEmail = email
+    .split('@')[0]!
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '')
+    .replace(/^[^a-z0-9]+/, '');
+  let base = (fromName.length >= 2 ? fromName : fromEmail).slice(0, 24);
+  if (base.length < 2) base = 'member';
+  if (!q.get('SELECT id FROM users WHERE username = ?', base)) return base;
+  for (let i = 2; i < 1000; i++) {
+    const cand = `${base.slice(0, 28 - String(i).length)}${i}`;
+    if (!q.get('SELECT id FROM users WHERE username = ?', cand)) return cand;
+  }
+  return `u${crypto.randomBytes(4).toString('hex')}`;
 }

@@ -428,6 +428,9 @@ const MIGRATIONS: string[] = [
     last_sync_summary TEXT
   );
   `,
+  /* 14: configurable GLP-1 / shot medication label (default 'Mounjaro' for backward compatibility) */ `
+  ALTER TABLE settings ADD COLUMN glp1_medication TEXT NOT NULL DEFAULT 'Mounjaro';
+  `,
 ];
 
 /** Every table with the account's data, in an order that respects foreign keys (export, tests). Not: meta, request_keys. */

@@ -3,7 +3,7 @@
  * one-tap protein adds, Mounjaro status (when tracked), hydration (one-tap drinks), steps + supplements & medications, the next workout and
  * open-ended progress charts.
  */
-import { addDays, del, get, hour, post, put, qs } from '../api.js';
+import { addDays, del, get, hour, patch, post, put, qs } from '../api.js';
 import { legend, lineChart, ring } from '../charts.js';
 import { startWorkout, workoutCard } from '../gym-store.js';
 import { hydrationCard } from '../hydration.js';
@@ -172,10 +172,11 @@ export default async function render(ctx) {
       'Hide',
     );
     const allSteps = [
-      (foodOn || bodyOn) && [f.numbers, 'Set your numbers', 'Your weight and your own targets. What you see now are only examples.', { onclick: () => numbersSheet() }],
+      (foodOn || bodyOn) && [f.numbers, 'Set your numbers', 'Your weight and your own targets. What you see now are only examples.', { onclick: () => numbersSheet(false) }],
+      gymOn && !f.workout && [false, 'Pick a workout schedule', 'Full Body A/B, Upper/Lower 4-Day, PPL, Dumbbell Only and more.', { onclick: () => schedulePickerSheet() }],
       foodOn && [f.foods, 'Pick foods you often eat', 'Tap them in a list. From then on, logging one takes a single tap.', { href: '/food?starter=1' }],
       foodOn && [f.meal, 'Log your first meal', 'A food from your list, a barcode, or just the calories and protein.', { href: '/food' }],
-      gymOn && [f.workout, 'Start a workout', 'Two full-body workouts are ready, with videos. Swap any exercise you like.', { href: '/workouts' }],
+      gymOn && [f.workout, 'Start a workout', 'Your active workout schedule is ready with demo videos. Swap any exercise.', { href: '/workouts' }],
     ].filter(Boolean);
     if (!allSteps.length || allSteps.every(([done]) => done)) return null;
     const left = allSteps.filter(([done]) => !done).length;
@@ -185,48 +186,152 @@ export default async function render(ctx) {
     );
   }
 
+  const ONBOARD_PRESETS = [
+    { id: 'full', title: 'Full Recomp', sub: 'Protein-first food, lifting, body trends & health.', features: { food: true, gym: true, body: true, health: true, hydration: true } },
+    { id: 'gym', title: 'Gym only', sub: 'Workouts, progressive overload & PRs. Hides food & calories.', features: { food: false, gym: true, body: false, health: false, hydration: false, shop: false } },
+    { id: 'food', title: 'Food & Body', sub: 'Protein & calories, weight trends & weekly check-ins.', features: { food: true, gym: false, body: true, health: false, hydration: true } },
+  ];
+
+  async function renderSchedulePicker(page, onDone) {
+    page.replaceChildren(h('p', { class: 'small muted' }, 'Loading workout schedules…'));
+    let schedules = [];
+    try {
+      schedules = (await get('/api/workouts/catalog')).schedules ?? [];
+    } catch (err) {
+      toastError(err);
+      return onDone(null);
+    }
+    const list = h(
+      'div',
+      { class: 'list' },
+      schedules.map((sc) => {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'list-item clickable',
+            onclick: () =>
+              busy(btn, async () => {
+                await post(`/api/workouts/schedules/${encodeURIComponent(sc.id)}/apply`, { mode: 'replace', updateWeeklyGoal: true });
+                buzz();
+                toast(`${sc.name} applied`);
+                onDone(sc);
+              }).catch(toastError),
+          },
+          h(
+            'div',
+            { class: 'li-main' },
+            h('div', { class: 'row' }, h('span', { class: 'li-title' }, sc.name), h('span', { class: 'badge kcal' }, `${sc.daysPerWeek}d/wk`), h('span', { class: 'badge' }, sc.level)),
+            h('div', { class: 'li-sub' }, sc.summary),
+          ),
+          icon('chevronRight'),
+        );
+        return btn;
+      }),
+    );
+    page.replaceChildren(
+      h('div', {}, h('h3', {}, 'Pick a workout schedule'), h('p', { class: 'small muted' }, 'Every exercise includes form videos and cues. You can customize or switch any time in Gym.')),
+      list,
+      h('button', { type: 'button', class: 'btn btn-ghost btn-block', onclick: () => onDone(null) }, 'Keep default (Full Body A/B)'),
+    );
+  }
+
+  function schedulePickerSheet() {
+    const page = h('div', { class: 'stack' });
+    const sheet = openSheet('Workout schedule', page);
+    ctx.onCleanup(() => sheet.close.force());
+    renderSchedulePicker(page, async (picked) => {
+      sheet.close();
+      if (picked) await refresh();
+    });
+  }
+
   /**
-   * The few numbers everything else follows from, one question at a time and nothing filled in. Recomp makes the
-   * minimum and maximum around each target; the end shows them. `welcome`: opened by itself on the very first visit.
+   * First-login setup & numbers flow. On welcome, asks "What do you want to track?" first, skips irrelevant steps
+   * (e.g. Gym-only skips calories/protein and goes straight to picking a workout schedule), and updates features live.
    */
   function numbersSheet(welcome = false) {
     const s = d.firstDay.start;
     const again = d.firstDay.numbers;
     const n = { weightKg: s.weightKg, targetWeightKg: again ? s.targetWeightKg : null, proteinTarget: again ? s.proteinTarget : null, kcalTarget: again ? s.kcalTarget : null };
-    const questions = [
-      { key: 'weightKg', label: 'Weight', unit: 'kg', min: 30, max: 300, step: '0.1', title: 'What do you weigh now?', text: 'Your starting point.' },
-      { key: 'targetWeightKg', label: 'Target weight', unit: 'kg', min: 30, max: 300, step: '0.1', title: 'What weight do you want to get to?', text: 'There is no deadline, and a rough number is fine.', easy: () => ['Stay where I am', n.weightKg] },
-      { key: 'proteinTarget', label: 'Protein', unit: 'g', min: 30, max: 400, step: '1', title: 'How much protein a day?', text: `Your own target. Not sure yet? Start with ${s.proteinTarget} g: an example, not advice.`, easy: () => [`Not sure yet, use ${s.proteinTarget} g`, s.proteinTarget] },
-      { key: 'kcalTarget', label: 'Calories', unit: 'kcal', min: 800, max: 6000, step: '10', title: 'And how many calories a day?', text: `Here too, ${fmt(s.kcalTarget)} kcal is an example, not advice.`, easy: () => [`Not sure yet, use ${fmt(s.kcalTarget)} kcal`, s.kcalTarget] },
+    let activeFeatures = { food: foodOn, gym: gymOn, body: bodyOn };
+    let featuresChanged = false;
+    const buildQuestions = () => [
+      ...(activeFeatures.body || activeFeatures.food
+        ? [
+            { key: 'weightKg', label: 'Weight', unit: 'kg', min: 30, max: 300, step: '0.1', title: 'What do you weigh now?', text: 'Your starting point.' },
+            { key: 'targetWeightKg', label: 'Target weight', unit: 'kg', min: 30, max: 300, step: '0.1', title: 'What weight do you want to get to?', text: 'There is no deadline, and a rough number is fine.', easy: () => ['Stay where I am', n.weightKg] },
+          ]
+        : []),
+      ...(activeFeatures.food
+        ? [
+            { key: 'proteinTarget', label: 'Protein', unit: 'g', min: 30, max: 400, step: '1', title: 'How much protein a day?', text: `Your own target. Not sure yet? Start with ${s.proteinTarget} g: an example, not advice.`, easy: () => [`Not sure yet, use ${s.proteinTarget} g`, s.proteinTarget] },
+            { key: 'kcalTarget', label: 'Calories', unit: 'kcal', min: 800, max: 6000, step: '10', title: 'And how many calories a day?', text: `Here too, ${fmt(s.kcalTarget)} kcal is an example, not advice.`, easy: () => [`Not sure yet, use ${fmt(s.kcalTarget)} kcal`, s.kcalTarget] },
+          ]
+        : []),
     ];
+    let questions = buildQuestions();
     const page = h('div', { class: 'stack' });
-    const sheet = openSheet(welcome ? `Welcome${ctx.me.displayName ? `, ${ctx.me.displayName}` : ''}` : 'Your numbers', page);
+    const sheet = openSheet(welcome ? `Welcome${ctx.me?.displayName ? `, ${ctx.me.displayName}` : ''}` : 'Your numbers', page);
     ctx.onCleanup(() => sheet.close.force());
+
+    const doneAndClose = (href) => {
+      sheet.close();
+      if (href) {
+        if (featuresChanged) location.href = href;
+        else ctx.navigate(href);
+      } else if (featuresChanged) {
+        location.reload();
+      }
+    };
 
     async function finish(btn) {
       await busy(btn, async () => {
-        const { settings: t } = await post('/api/first-day', { date, ...n });
+        const payload = {
+          date,
+          weightKg: n.weightKg ?? s.weightKg,
+          targetWeightKg: n.targetWeightKg ?? n.weightKg ?? s.targetWeightKg,
+          proteinTarget: n.proteinTarget ?? s.proteinTarget,
+          kcalTarget: n.kcalTarget ?? s.kcalTarget,
+        };
+        const { settings: t } = await post('/api/first-day', payload);
         buzz();
         const line = (name, value, range) => h('div', { class: 'fs-sum' }, h('span', { class: 'grow' }, name), h('b', { class: 'num' }, value), h('span', { class: 'small muted num' }, range));
-        const more = !d.firstDay.foods && h('a', { class: 'btn btn-primary btn-block', href: '/food?starter=1' }, 'Next: pick foods you often eat');
+        const pickSchedule = activeFeatures.gym && h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: () => showScheduleStep() }, icon('gym'), 'Next: pick a workout schedule');
+        const more = !pickSchedule && activeFeatures.food && !d.firstDay.foods && h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: () => doneAndClose('/food?starter=1') }, 'Next: pick foods you often eat');
         page.replaceChildren(
           h('h3', {}, 'You are all set'),
           h(
             'div',
             {},
             line('Weight', `${fmt(t.targetWeightKg, 1)} kg`, `${fmt(t.targetWeightMin, 1)}–${fmt(t.targetWeightMax, 1)}`),
-            line('Protein a day', `${fmt(t.proteinTarget)} g`, `${fmt(t.proteinMin)}–${fmt(t.proteinMax)}`),
-            line('Calories a day', `${fmt(t.kcalTarget)} kcal`, `${fmt(t.kcalMin)}–${fmt(t.kcalMax)}`),
+            activeFeatures.food && line('Protein a day', `${fmt(t.proteinTarget)} g`, `${fmt(t.proteinMin)}–${fmt(t.proteinMax)}`),
+            activeFeatures.food && line('Calories a day', `${fmt(t.kcalTarget)} kcal`, `${fmt(t.kcalMin)}–${fmt(t.kcalMax)}`),
           ),
           h('p', { class: 'small muted' }, 'Recomp put a range around each target: anywhere in it is fine. You can change everything in Settings.'),
+          ...(pickSchedule ? [pickSchedule] : []),
           ...(more ? [more] : []),
-          h('button', { type: 'button', class: ['btn btn-block', more ? 'btn-ghost' : 'btn-primary'], onclick: () => sheet.close() }, more ? 'Later' : 'Done'),
+          h('button', { type: 'button', class: ['btn btn-block', pickSchedule || more ? 'btn-ghost' : 'btn-primary'], onclick: () => doneAndClose(null) }, pickSchedule || more ? 'Done' : 'Done'),
+        );
+        await refresh();
+      });
+    }
+
+    function showScheduleStep() {
+      renderSchedulePicker(page, async (picked) => {
+        const nextBtn = h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: () => doneAndClose('/workouts') }, icon('gym'), 'Open Gym');
+        page.replaceChildren(
+          h('h3', {}, picked ? `${picked.name} is ready` : 'Your gym is ready'),
+          h('p', { class: 'small muted' }, 'Start your first workout any time. You can swap any busy machine or adjust features later in Settings.'),
+          nextBtn,
+          h('button', { type: 'button', class: 'btn btn-ghost btn-block', onclick: () => doneAndClose(null) }, 'Stay on Today'),
         );
         await refresh();
       });
     }
 
     function question(i) {
+      if (!questions.length) return showScheduleStep();
       const q = questions[i];
       const next = h('button', { type: 'submit', class: 'btn btn-primary' }, i === questions.length - 1 ? 'Save' : 'Next');
       const go = () => (i === questions.length - 1 ? finish(next) : question(i + 1));
@@ -260,13 +365,42 @@ export default async function render(ctx) {
     }
 
     if (!welcome) return question(0);
-    const start = h('button', { type: 'button', class: 'btn btn-primary btn-block', onclick: () => question(0) }, 'Let’s go');
+    const choosePreset = async (preset, btn) => {
+      await busy(btn, async () => {
+        const updated = await patch('/api/me', { features: preset.features });
+        if (ctx.me) Object.assign(ctx.me, updated);
+        try {
+          localStorage.setItem('recomp.me', JSON.stringify(updated));
+        } catch {
+          /* ignore */
+        }
+        featuresChanged = true;
+        activeFeatures = {
+          food: updated.features?.food !== false,
+          gym: updated.features?.gym !== false,
+          body: updated.features?.body !== false,
+        };
+        questions = buildQuestions();
+        if (!questions.length) showScheduleStep();
+        else question(0);
+      }).catch(toastError);
+    };
+    const presetButtons = ONBOARD_PRESETS.map((p) => {
+      const btn = h(
+        'button',
+        { type: 'button', class: 'list-item clickable', onclick: () => choosePreset(p, btn) },
+        h('div', { class: 'li-main' }, h('div', { class: 'li-title' }, p.title), h('div', { class: 'li-sub' }, p.sub)),
+        icon('chevronRight'),
+      );
+      return btn;
+    });
     page.replaceChildren(
-      h('p', {}, 'Four short questions, and what you see here is about you. It takes a minute, and you can change every answer later.'),
-      start,
+      h('h3', {}, 'What do you want to track?'),
+      h('p', { class: 'small muted' }, 'Pick a starting mode — you can toggle any module on or off later in Settings.'),
+      h('div', { class: 'list' }, presetButtons),
       h('button', { type: 'button', class: 'btn btn-ghost btn-block', onclick: () => sheet.close() }, 'Later'),
     );
-    start.focus();
+    presetButtons[0]?.focus();
   }
 
   /** Once per account on this phone, and only while nothing was done yet. */
@@ -497,7 +631,8 @@ export default async function render(ctx) {
   function eatNote() {
     const n = nudge('multi-day-under') ?? nudge('late-day-low-intake');
     if (!n) return null;
-    const text = n.id === 'multi-day-under' ? n.message : `${mjOn ? 'Mounjaro can quiet your appetite, so go' : 'Go'} protein-first: an easy shake, skyr or quark gets you closer without feeling stuffed.`;
+    const med = d.mounjaro?.medication || 'Mounjaro';
+    const text = n.id === 'multi-day-under' ? n.message : `${mjOn ? `${med} can quiet your appetite, so go` : 'Go'} protein-first: an easy shake, skyr or quark gets you closer without feeling stuffed.`;
     return h('div', { class: ['hero-note', n.level], role: n.level === 'alert' ? 'alert' : null }, icon('alert'), h('div', {}, h('b', {}, `${n.title}. `), text));
   }
 
@@ -521,6 +656,7 @@ export default async function render(ctx) {
   function mounjaro() {
     const m = d.mounjaro;
     if (!mjOn || !m) return null;
+    const med = m.medication || 'Mounjaro';
     const last = m.lastShot;
     const title =
       m.daysSinceLastShot == null ? 'No shot logged yet' : m.daysSinceLastShot === 0 ? 'Shot day (Day 0)' : `Day ${m.daysSinceLastShot} since last shot`;
@@ -531,7 +667,7 @@ export default async function render(ctx) {
       'div',
       { class: 'status-strip mj' },
       h('div', { class: 'ss-icon' }, icon('syringe')),
-      h('div', { class: 'ss-main' }, h('div', { class: 'ss-title' }, 'Mounjaro · ', title), h('div', { class: 'ss-sub' }, sub)),
+      h('div', { class: 'ss-main' }, h('div', { class: 'ss-title' }, `${med} · `, title), h('div', { class: 'ss-sub' }, sub)),
       h('a', { class: 'btn btn-sm btn-outline', href: '/mounjaro' }, icon('plus'), 'Log shot'),
       nudge('shot-window') && h('div', { class: 'ss-tip' }, nudge('shot-window').message),
     );

@@ -1464,10 +1464,10 @@ test('migrations 4–6: hydration table/goal, foods.barcode, pantry_items; migra
   const { migrate } = await import('../src/db.ts');
   const d = new DatabaseSync(':memory:');
   migrate(d);
-  assert.equal((d.prepare('PRAGMA user_version').get() as any).user_version, 13);
+  assert.equal((d.prepare('PRAGMA user_version').get() as any).user_version, 14);
   // Re-running is a no-op.
   migrate(d);
-  assert.equal((d.prepare('PRAGMA user_version').get() as any).user_version, 13);
+  assert.equal((d.prepare('PRAGMA user_version').get() as any).user_version, 14);
   // A new database (no settings row while migration 7 runs) starts with no supplements.
   assert.equal((d.prepare('SELECT COUNT(*) AS n FROM supplements').get() as any).n, 0);
   const cols = (d.prepare('PRAGMA table_info(hydration_logs)').all() as any[]).map((c) => c.name);

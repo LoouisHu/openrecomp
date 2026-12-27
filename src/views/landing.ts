@@ -49,7 +49,7 @@ const DOCKER_SNIPPET = [
 
 export function landingPage(): string {
   const title = 'Open Recomp — Protein first. Lift. Keep going.';
-  const desc = 'Open-source, self-hostable body recomposition tracker: protein-first food logging, A/B progressive overload lifting, 7-day trends, wearable sync, and 40 MCP AI tools.';
+  const desc = 'Open-source, self-hostable body recomposition tracker: protein-first food logging, A/B progressive overload lifting, 7-day trends, wearable sync, and 44 MCP AI tools.';
   const hasVideo = fs.existsSync(DEMO_MP4);
   const hasPoster = fs.existsSync(DEMO_POSTER);
   const og = `${config.url}${hasPoster ? '/static/landing/poster.png' : '/static/ad/og.png'}?v=${v()}`;
@@ -119,11 +119,11 @@ export function landingPage(): string {
         <h1 class="lp-title">Body recomposition,<br><span class="lp-grad">built for the long game.</span></h1>
         <p class="lp-sub">
           Protein-first food logging, A/B lifting with automatic progressive overload, 7-day trend smoothing,
-          pantry &amp; groceries, Fitbit / Google Health sync, and 40 MCP tools for your AI assistant.
+          pantry &amp; groceries, Fitbit / Google Health sync, and 44 MCP tools for your AI assistant.
           Private by default. Run it yourself or use hosted access.
         </p>
         <div class="lp-actions">
-          <a class="lp-btn lp-btn-primary lp-btn-lg" href="/login">Sign in</a>
+          <a class="lp-btn lp-btn-primary lp-btn-lg" href="#waitlist">Join hosted waitlist</a>
           <a class="lp-btn lp-btn-secondary lp-btn-lg" href="#hosting">Self-host free</a>
           <a class="lp-btn lp-btn-ghost lp-btn-lg" href="${esc(REPO_URL)}" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
         </div>
@@ -163,7 +163,7 @@ export function landingPage(): string {
         <h2 class="lp-h2">Fast on a phone. Open to your AI. Yours forever.</h2>
         <div class="lp-grid-3 lp-features">
           <article class="lp-card">
-            <div class="lp-feat-head">${ICONS.spark}<h3>40 MCP Tools for AI</h3></div>
+            <div class="lp-feat-head">${ICONS.spark}<h3>44 MCP Tools for AI</h3></div>
             <p>Ask Claude or your assistant "what should I make for dinner?" or snap a grocery receipt into your pantry. Per-user revocable Bearer tokens with strict account isolation.</p>
           </article>
           <article class="lp-card">
@@ -227,24 +227,44 @@ export function landingPage(): string {
             <a class="lp-btn lp-btn-secondary lp-btn-full" href="${esc(REPO_URL)}" target="_blank" rel="noopener noreferrer">Read setup guide on GitHub ↗</a>
           </article>
 
-          <article class="lp-card lp-plan lp-plan-accent">
+          <article class="lp-card lp-plan lp-plan-accent" id="waitlist">
             <div class="lp-plan-top">
               <div>
                 <span class="lp-tag lp-tag-blue">Managed · Early access</span>
                 <h3>Hosted Open Recomp</h3>
               </div>
-              <span class="lp-price">Invite</span>
+              <span class="lp-price">Waitlist</span>
             </div>
-            <p class="lp-plan-desc">Skip server maintenance, SSL, and Google Cloud OAuth verification. Sign in and start tracking in 30 seconds.</p>
+            <p class="lp-plan-desc">Skip server maintenance, SSL, and Google Cloud OAuth verification. Request an invite and we'll email your personal setup link.</p>
             <ul class="lp-list">
               <li>${ICONS.check}<span>Pre-configured Google Health / Fitbit wearable sync</span></li>
               <li>${ICONS.check}<span>Automatic backups, updates &amp; transactional email</span></li>
               <li>${ICONS.check}<span>Instant MCP endpoint ready for Claude &amp; AI assistants</span></li>
               <li>${ICONS.check}<span>Same per-account SQLite isolation &amp; full data export</span></li>
             </ul>
-            <div class="lp-plan-spacer"></div>
-            <a class="lp-btn lp-btn-primary lp-btn-full" href="/login">Sign in to hosted account</a>
-            <p class="lp-plan-note">Already have an invite link? Open it directly in your browser to set your password.</p>
+            <form class="lp-waitlist" id="lp-waitlist-form" novalidate>
+              <div class="lp-wl-row">
+                <label class="lp-wl-field">
+                  <span class="lp-wl-label">Email</span>
+                  <input class="lp-wl-input" id="lp-wl-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
+                </label>
+                <label class="lp-wl-field">
+                  <span class="lp-wl-label">Name <small>(optional)</small></span>
+                  <input class="lp-wl-input" id="lp-wl-name" name="name" type="text" autocomplete="given-name" maxlength="80" placeholder="Alex">
+                </label>
+              </div>
+              <fieldset class="lp-wl-tracks">
+                <legend class="lp-wl-label">What do you want to track?</legend>
+                <div class="lp-wl-pills">
+                  <label class="lp-wl-pill"><input type="radio" name="interest" value="full" checked><span>Full Recomp</span></label>
+                  <label class="lp-wl-pill"><input type="radio" name="interest" value="gym"><span>Gym only</span></label>
+                  <label class="lp-wl-pill"><input type="radio" name="interest" value="food"><span>Food &amp; Body</span></label>
+                </div>
+              </fieldset>
+              <button class="lp-btn lp-btn-primary lp-btn-full" type="submit" id="lp-wl-submit">Join the waitlist</button>
+              <p class="lp-wl-msg" id="lp-wl-msg" role="status" aria-live="polite" hidden></p>
+            </form>
+            <p class="lp-plan-note">Already have an account? <a href="/login">Sign in →</a></p>
           </article>
         </div>
       </div>
