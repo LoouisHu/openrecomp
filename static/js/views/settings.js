@@ -102,6 +102,7 @@ export default async function render(ctx) {
   /** What the input holds, as the API wants it; undefined for a number that is not filled in. */
   const read = (key) => {
     const input = inputs.get(key);
+    if (!input) return undefined;
     const raw = input.value.trim();
     if (raw === '') return OPTIONAL.has(key) ? null : undefined;
     return input.type === 'date' ? raw : Number(raw.replace(',', '.'));
@@ -232,7 +233,10 @@ export default async function render(ctx) {
       for (const key of [low, high]) if (!byHand.has(key)) show(key, round2(s[key] + cur - s[target]));
     };
     for (const key of [low, high]) inputs.get(key).addEventListener('input', () => byHand.add(key));
-    targetIn.addEventListener('input', shiftBand);
+    targetIn.addEventListener('input', () => {
+      shiftBand();
+      drawBar();
+    });
     targetIn.addEventListener('change', () => {
       shiftBand();
       drawBar();
@@ -349,7 +353,6 @@ export default async function render(ctx) {
       goalEl.classList.toggle('is-dirty', dirty);
     };
     refreshers.push(refresh);
-    refresh();
     return goalEl;
   }
 
