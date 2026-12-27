@@ -4,6 +4,11 @@ import { card, dateShort, empty, fixed, fmt, h, icon, paceText, signed } from '.
 import { sleepText } from '../wearable.js';
 
 export default async function render(ctx) {
+  const featOn = (key, fallback = true) => (ctx.me?.features && key in ctx.me.features ? !!ctx.me.features[key] : fallback);
+  const foodOn = featOn('food', true);
+  const gymOn = featOn('gym', true);
+  const bodyOn = featOn('body', true);
+  const healthOn = featOn('health', true);
   const qd = ctx.query.get('date');
   const date = isDay(qd) && qd <= ctx.today ? qd : ctx.today;
   const [c, settings] = await Promise.all([get(`/api/checkin${qs({ date })}`), get('/api/settings')]);
@@ -28,7 +33,7 @@ export default async function render(ctx) {
     );
 
   const workoutsOn = cur.workouts >= cur.workoutGoal;
-  const lowFloorNote = cur.avgKcal != null && cur.avgKcal < settings.lowKcalThreshold;
+  const lowFloorNote = foodOn && cur.avgKcal != null && cur.avgKcal < settings.lowKcalThreshold;
 
   const nav = h(
     'div',
@@ -46,13 +51,13 @@ export default async function render(ctx) {
   /** The weeks side by side: tap one to open it. Green: the goal was met. Rows nobody fills in are left out. */
   function weeks() {
     const rows = [
-      ['Weight', 'kg', (w) => w.avgWeightKg, (v) => fixed(v, 1)],
-      ['Waist', 'cm', (w) => w.latestWaistCm, (v) => fmt(v, 1)],
-      ['Protein', 'g', (w) => w.avgProteinG, (v) => fmt(v), (v) => (v >= settings.proteinMin ? 'hit' : null)],
-      ['Calories', 'kcal', (w) => w.avgKcal, (v) => String(v), (v) => (v < settings.lowKcalThreshold ? 'low' : v >= settings.kcalMin && v <= settings.kcalMax ? 'hit' : null)],
-      ['Workouts', '', (w) => w.workouts || null, (v) => String(v), (v) => (v >= settings.workoutsPerWeek ? 'hit' : null)],
-      ['Steps', '', (w) => w.avgSteps, (v) => (v >= 1000 ? `${fixed(v / 1000, 1)}k` : String(v)), (v) => (v >= settings.stepsGoal ? 'hit' : null)],
-    ].filter(([, , pick]) => c.weeks.some((w) => pick(w) != null));
+      bodyOn && ['Weight', 'kg', (w) => w.avgWeightKg, (v) => fixed(v, 1)],
+      bodyOn && ['Waist', 'cm', (w) => w.latestWaistCm, (v) => fmt(v, 1)],
+      foodOn && ['Protein', 'g', (w) => w.avgProteinG, (v) => fmt(v), (v) => (v >= settings.proteinMin ? 'hit' : null)],
+      foodOn && ['Calories', 'kcal', (w) => w.avgKcal, (v) => String(v), (v) => (v < settings.lowKcalThreshold ? 'low' : v >= settings.kcalMin && v <= settings.kcalMax ? 'hit' : null)],
+      gymOn && ['Workouts', '', (w) => w.workouts || null, (v) => String(v), (v) => (v >= settings.workoutsPerWeek ? 'hit' : null)],
+      (healthOn || bodyOn) && ['Steps', '', (w) => w.avgSteps, (v) => (v >= 1000 ? `${fixed(v / 1000, 1)}k` : String(v)), (v) => (v >= settings.stepsGoal ? 'hit' : null)],
+    ].filter((r) => r && c.weeks.some((w) => r[2](w) != null));
     if (!rows.length) return null;
     const cls = (w, i) => ({ on: w.to === cur.to, old: i < 2 && w.to !== cur.to });
     return card(
@@ -146,45 +151,49 @@ export default async function render(ctx) {
           ),
         ),
     weeks(),
-    energy(),
+    foodOn && bodyOn && energy(),
     !blank &&
       h(
         'div',
         { class: 'grid-2' },
-        card(
-          { title: 'Body' },
-          h(
-            'div',
-            { class: 'cols-2' },
-            tile('Avg weight', fixed(cur.avgWeightKg, 1), cur.avgWeightKg != null ? 'kg' : '', `${cur.weighIns} weigh-in${cur.weighIns === 1 ? '' : 's'}`, deltaEl(c.deltas.avgWeightKg, 'kg', 1, -1)),
-            tile(
-              'Waist',
-              cur.latestWaistCm != null ? fixed(cur.latestWaistCm, 1) : '—',
-              cur.latestWaistCm != null ? 'cm' : '',
-              c.deltas.waistVsBaselineCm != null ? `${signed(c.deltas.waistVsBaselineCm)} cm since start` : 'Not measured this week',
-              deltaEl(c.deltas.waistCm, 'cm', 1, -1),
+        bodyOn &&
+          card(
+            { title: 'Body' },
+            h(
+              'div',
+              { class: 'cols-2' },
+              tile('Avg weight', fixed(cur.avgWeightKg, 1), cur.avgWeightKg != null ? 'kg' : '', `${cur.weighIns} weigh-in${cur.weighIns === 1 ? '' : 's'}`, deltaEl(c.deltas.avgWeightKg, 'kg', 1, -1)),
+              tile(
+                'Waist',
+                cur.latestWaistCm != null ? fixed(cur.latestWaistCm, 1) : '—',
+                cur.latestWaistCm != null ? 'cm' : '',
+                c.deltas.waistVsBaselineCm != null ? `${signed(c.deltas.waistVsBaselineCm)} cm since start` : 'Not measured this week',
+                deltaEl(c.deltas.waistCm, 'cm', 1, -1),
+              ),
             ),
           ),
-        ),
-        card(
-          { title: 'Nutrition' },
-          h(
-            'div',
-            { class: 'cols-2' },
-            tile('Avg protein', fmt(cur.avgProteinG), cur.avgProteinG != null ? 'g' : '', cur.daysLogged ? `Floor (${settings.proteinMin} g) hit ${cur.proteinFloorDays}/${cur.daysLogged} days` : `Floor is ${settings.proteinMin} g`, deltaEl(c.deltas.avgProteinG, 'g', 0, 1)),
-            tile('Avg calories', fmt(cur.avgKcal), cur.avgKcal != null ? 'kcal' : '', `${cur.daysLogged} day${cur.daysLogged === 1 ? '' : 's'} logged`, deltaEl(c.deltas.avgKcal, 'kcal', 0, 0)),
+        foodOn &&
+          card(
+            { title: 'Nutrition' },
+            h(
+              'div',
+              { class: 'cols-2' },
+              tile('Avg protein', fmt(cur.avgProteinG), cur.avgProteinG != null ? 'g' : '', cur.daysLogged ? `Floor (${settings.proteinMin} g) hit ${cur.proteinFloorDays}/${cur.daysLogged} days` : `Floor is ${settings.proteinMin} g`, deltaEl(c.deltas.avgProteinG, 'g', 0, 1)),
+              tile('Avg calories', fmt(cur.avgKcal), cur.avgKcal != null ? 'kcal' : '', `${cur.daysLogged} day${cur.daysLogged === 1 ? '' : 's'} logged`, deltaEl(c.deltas.avgKcal, 'kcal', 0, 0)),
+            ),
           ),
-        ),
-        card(
-          { title: 'Training' },
-          h(
-            'div',
-            { class: 'cols-2' },
-            tile('Workouts', `${cur.workouts} / ${cur.workoutGoal}`, '', workoutsOn ? 'Goal reached' : `${cur.workoutGoal - cur.workouts} to go for the goal`, deltaEl(c.deltas.workouts, '', 0, 1)),
-            tile('Avg steps', fmt(cur.avgSteps), '', `${cur.stepDays} day${cur.stepDays === 1 ? '' : 's'} logged · goal ${fmt(settings.stepsGoal)}`, deltaEl(c.deltas.avgSteps, '', 0, 1)),
+        (gymOn || healthOn) &&
+          card(
+            { title: 'Training' },
+            h(
+              'div',
+              { class: gymOn && (healthOn || bodyOn) ? 'cols-2' : 'stack' },
+              gymOn && tile('Workouts', `${cur.workouts} / ${cur.workoutGoal}`, '', workoutsOn ? 'Goal reached' : `${cur.workoutGoal - cur.workouts} to go for the goal`, deltaEl(c.deltas.workouts, '', 0, 1)),
+              (healthOn || bodyOn) && tile('Avg steps', fmt(cur.avgSteps), '', `${cur.stepDays} day${cur.stepDays === 1 ? '' : 's'} logged · goal ${fmt(settings.stepsGoal)}`, deltaEl(c.deltas.avgSteps, '', 0, 1)),
+            ),
           ),
-        ),
-        c.wearable &&
+        healthOn &&
+          c.wearable &&
           card(
             { title: 'Sleep & recovery', hint: 'Fitbit Air' },
             h(

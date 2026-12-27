@@ -19,6 +19,20 @@ import { isTimeZone, nowIso } from './time.ts';
 
 export type Role = 'admin' | 'user';
 
+export const FEATURE_KEYS = ['food', 'gym', 'body', 'health', 'hydration', 'shop', 'mounjaro'] as const;
+export type FeatureKey = (typeof FEATURE_KEYS)[number];
+export type UserFeatures = Record<FeatureKey, boolean>;
+export const CORE_FEATURES: readonly FeatureKey[] = ['food', 'gym', 'body', 'health'];
+export const DEFAULT_FEATURES: UserFeatures = {
+  food: true,
+  gym: true,
+  body: true,
+  health: true,
+  hydration: true,
+  shop: false,
+  mounjaro: false,
+};
+
 export type AccountUser = {
   id: number;
   username: string;
@@ -33,6 +47,7 @@ export type AccountUser = {
   photosSubdir: string;
   mounjaroEnabled: boolean;
   shopEnabled: boolean;
+  features: UserFeatures;
   timeZone: string;
   active: boolean;
   createdAt: string;
@@ -62,6 +77,7 @@ const SCHEMA = `
     photos_subdir TEXT NOT NULL DEFAULT '',
     mounjaro_enabled INTEGER NOT NULL DEFAULT 0,
     shop_enabled INTEGER NOT NULL DEFAULT 0,
+    features_json TEXT NOT NULL DEFAULT '{}',
     time_zone TEXT NOT NULL DEFAULT 'Europe/Amsterdam',
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
@@ -118,6 +134,7 @@ export function usersDb(): DatabaseSync {
   udb.exec(SCHEMA);
   const cols = (udb.prepare('PRAGMA table_info(users)').all() as { name: string }[]).map((c) => c.name);
   if (!cols.includes('shop_enabled')) udb.exec('ALTER TABLE users ADD COLUMN shop_enabled INTEGER NOT NULL DEFAULT 0');
+  if (!cols.includes('features_json')) udb.exec("ALTER TABLE users ADD COLUMN features_json TEXT NOT NULL DEFAULT '{}'");
   return udb;
 }
 
@@ -165,7 +182,44 @@ export function metaSetOnce(key: string, value: string): string {
   return metaGet(key)!;
 }
 
+function parseFeatures(raw: unknown, mounjaro: boolean, shop: boolean): UserFeatures {
+  let obj: Record<string, unknown> = {};
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) obj = parsed as Record<string, unknown>;
+    } catch {
+      /* ignore corrupt json */
+    }
+  }
+  return {
+    food: typeof obj.food === 'boolean' ? obj.food : DEFAULT_FEATURES.food,
+    gym: typeof obj.gym === 'boolean' ? obj.gym : DEFAULT_FEATURES.gym,
+    body: typeof obj.body === 'boolean' ? obj.body : DEFAULT_FEATURES.body,
+    health: typeof obj.health === 'boolean' ? obj.health : DEFAULT_FEATURES.health,
+    hydration: typeof obj.hydration === 'boolean' ? obj.hydration : DEFAULT_FEATURES.hydration,
+    shop,
+    mounjaro,
+  };
+}
+
+function cleanFeaturesPatch(raw: unknown): Partial<UserFeatures> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw badRequest('features must be an object');
+  const out: Partial<UserFeatures> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!(FEATURE_KEYS as readonly string[]).includes(k)) throw badRequest(`unknown feature: ${k}`);
+    out[k as FeatureKey] = flag(v, `features.${k}`);
+  }
+  return out;
+}
+
+function assertHasCoreFeature(f: UserFeatures): void {
+  if (!CORE_FEATURES.some((k) => f[k])) throw badRequest('keep at least one core module enabled (food, gym, body or health)');
+}
+
 function toUser(r: Row): AccountUser {
+  const mounjaroEnabled = Number(r.mounjaro_enabled) === 1;
+  const shopEnabled = Number(r.shop_enabled) === 1;
   return {
     id: Number(r.id),
     username: String(r.username),
@@ -175,8 +229,9 @@ function toUser(r: Row): AccountUser {
     role: r.role === 'admin' ? 'admin' : 'user',
     dbFile: String(r.db_file),
     photosSubdir: String(r.photos_subdir ?? ''),
-    mounjaroEnabled: Number(r.mounjaro_enabled) === 1,
-    shopEnabled: Number(r.shop_enabled) === 1,
+    mounjaroEnabled,
+    shopEnabled,
+    features: parseFeatures(r.features_json, mounjaroEnabled, shopEnabled),
     timeZone: String(r.time_zone),
     active: Number(r.active) === 1,
     createdAt: String(r.created_at),
@@ -343,7 +398,7 @@ function uniqueGuard<T>(fn: () => T): T {
 
 /* ---------------- changes ---------------- */
 
-export type NewUser = { username: unknown; email?: unknown; displayName?: unknown; role?: unknown; mounjaroEnabled?: unknown; shopEnabled?: unknown; timeZone?: unknown };
+export type NewUser = { username: unknown; email?: unknown; displayName?: unknown; role?: unknown; mounjaroEnabled?: unknown; shopEnabled?: unknown; features?: unknown; timeZone?: unknown };
 
 /** A new account without a password (it is set through the invite link), with its own database file and photo folder. */
 export function createUser(input: NewUser): AccountUser {
@@ -351,15 +406,18 @@ export function createUser(input: NewUser): AccountUser {
   const email = cleanEmail(input.email);
   const displayName = cleanDisplayName(input.displayName, username);
   const role = cleanRole(input.role);
-  const mounjaro = input.mounjaroEnabled == null ? false : flag(input.mounjaroEnabled, 'mounjaroEnabled');
-  const shop = input.shopEnabled == null ? false : flag(input.shopEnabled, 'shopEnabled');
+  const fPatch = input.features != null ? cleanFeaturesPatch(input.features) : {};
+  const mounjaro = input.mounjaroEnabled != null ? flag(input.mounjaroEnabled, 'mounjaroEnabled') : (fPatch.mounjaro ?? false);
+  const shop = input.shopEnabled != null ? flag(input.shopEnabled, 'shopEnabled') : (fPatch.shop ?? false);
+  const features: UserFeatures = { ...DEFAULT_FEATURES, ...fPatch, mounjaro, shop };
+  assertHasCoreFeature(features);
   const timeZone = cleanTimeZone(input.timeZone);
   return uniqueGuard(() =>
     utx(() => {
       const placeholder = `pending:${crypto.randomBytes(8).toString('hex')}`;
       const id = q.run(
-        `INSERT INTO users (username, email, display_name, password_hash, role, db_file, photos_subdir, mounjaro_enabled, shop_enabled, time_zone, active, created_at)
-         VALUES (?, ?, ?, NULL, ?, ?, '', ?, ?, ?, 1, ?)`,
+        `INSERT INTO users (username, email, display_name, password_hash, role, db_file, photos_subdir, mounjaro_enabled, shop_enabled, features_json, time_zone, active, created_at)
+         VALUES (?, ?, ?, NULL, ?, ?, '', ?, ?, ?, ?, 1, ?)`,
         username,
         email,
         displayName,
@@ -367,6 +425,7 @@ export function createUser(input: NewUser): AccountUser {
         placeholder,
         mounjaro ? 1 : 0,
         shop ? 1 : 0,
+        JSON.stringify(features),
         timeZone,
         nowIso(),
       ).lastInsertRowid;
@@ -376,7 +435,7 @@ export function createUser(input: NewUser): AccountUser {
   );
 }
 
-export type UserPatch = { displayName?: unknown; email?: unknown; role?: unknown; mounjaroEnabled?: unknown; shopEnabled?: unknown; active?: unknown; timeZone?: unknown };
+export type UserPatch = { displayName?: unknown; email?: unknown; role?: unknown; mounjaroEnabled?: unknown; shopEnabled?: unknown; features?: unknown; active?: unknown; timeZone?: unknown };
 
 /** Changes an account. Refuses to leave no active admin (demoting or disabling the last one). */
 export function updateUser(id: number, patch: UserPatch): AccountUser {
@@ -391,8 +450,17 @@ export function updateUser(id: number, patch: UserPatch): AccountUser {
   if (patch.displayName !== undefined) set('display_name', cleanDisplayName(patch.displayName));
   if (patch.email !== undefined) set('email', cleanEmail(patch.email));
   if (patch.timeZone !== undefined) set('time_zone', cleanTimeZone(patch.timeZone));
-  if (patch.mounjaroEnabled !== undefined) set('mounjaro_enabled', flag(patch.mounjaroEnabled, 'mounjaroEnabled') ? 1 : 0);
-  if (patch.shopEnabled !== undefined) set('shop_enabled', flag(patch.shopEnabled, 'shopEnabled') ? 1 : 0);
+  const hasFeatureChange = patch.features !== undefined || patch.mounjaroEnabled !== undefined || patch.shopEnabled !== undefined;
+  if (hasFeatureChange) {
+    const fPatch = patch.features !== undefined ? cleanFeaturesPatch(patch.features) : {};
+    const nextMounjaro = patch.mounjaroEnabled !== undefined ? flag(patch.mounjaroEnabled, 'mounjaroEnabled') : (fPatch.mounjaro ?? user.mounjaroEnabled);
+    const nextShop = patch.shopEnabled !== undefined ? flag(patch.shopEnabled, 'shopEnabled') : (fPatch.shop ?? user.shopEnabled);
+    const nextFeatures: UserFeatures = { ...user.features, ...fPatch, mounjaro: nextMounjaro, shop: nextShop };
+    assertHasCoreFeature(nextFeatures);
+    set('mounjaro_enabled', nextMounjaro ? 1 : 0);
+    set('shop_enabled', nextShop ? 1 : 0);
+    set('features_json', JSON.stringify(nextFeatures));
+  }
   const role = patch.role !== undefined ? cleanRole(patch.role) : user.role;
   const active = patch.active !== undefined ? flag(patch.active, 'active') : user.active;
   if (patch.role !== undefined) set('role', role);

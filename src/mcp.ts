@@ -8,12 +8,12 @@
  */
 import fs from 'node:fs';
 import { multiDayCheck, rankProteinFoods, sortLibrary } from './analytics.ts';
-import { mcpEnabled, resolveMcpToken } from './accounts.ts';
+import { type FeatureKey, mcpEnabled, resolveMcpToken } from './accounts.ts';
 import { bearer, clearFailures, lockedFor, recordFailure } from './auth.ts';
 import * as body from './body.ts';
 import { config } from './config.ts';
 import { checkin, dashboard } from './dashboard.ts';
-import { mounjaroOn, runWithUserDb, tx } from './db.ts';
+import { featureOn, mounjaroOn, runWithUserDb, tx } from './db.ts';
 import * as food from './food.ts';
 import * as googleHealth from './google-health.ts';
 import * as hydration from './hydration.ts';
@@ -1077,10 +1077,56 @@ const TOOLS: Tool[] = [
 
 const TOOL_BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
 
-/** The tools this account sees: without Mounjaro tracking, its tools are left out and no description mentions it. */
+/** Which module must be enabled for a tool to appear in tools/list (shopping/pantry stay visible when either food or shop is on). */
+const TOOL_FEATURE: Partial<Record<string, FeatureKey | 'foodOrShop'>> = {
+  recomp_get_dinner_context: 'food',
+  recomp_get_food_day: 'food',
+  recomp_list_foods: 'food',
+  recomp_list_saved_meals: 'food',
+  recomp_log_food: 'food',
+  recomp_log_saved_meal: 'food',
+  recomp_add_food: 'food',
+  recomp_create_saved_meal: 'food',
+  recomp_update_food_log: 'food',
+  recomp_delete_food_log: 'food',
+  recomp_update_food: 'food',
+  recomp_update_saved_meal: 'food',
+  recomp_get_shopping_list: 'foodOrShop',
+  recomp_get_pantry: 'foodOrShop',
+  recomp_add_shopping_items: 'foodOrShop',
+  recomp_toggle_shopping_item: 'foodOrShop',
+  recomp_add_pantry_items: 'foodOrShop',
+  recomp_use_pantry_item: 'foodOrShop',
+  recomp_update_pantry_item: 'foodOrShop',
+  recomp_generate_shopping_list: 'foodOrShop',
+  recomp_get_workouts: 'gym',
+  recomp_get_exercise_history: 'gym',
+  recomp_update_exercise: 'gym',
+  recomp_add_exercise: 'gym',
+  recomp_log_cardio: 'gym',
+  recomp_get_metrics: 'body',
+  recomp_log_metrics: 'body',
+  recomp_list_photos: 'body',
+  recomp_get_photo: 'body',
+  recomp_get_wearable: 'health',
+  recomp_get_hydration: 'hydration',
+  recomp_log_hydration: 'hydration',
+  recomp_get_mounjaro: 'mounjaro',
+  recomp_log_mounjaro: 'mounjaro',
+};
+
+function toolVisible(t: Tool): boolean {
+  if (t.mounjaroOnly && !mounjaroOn()) return false;
+  const req = TOOL_FEATURE[t.name];
+  if (!req) return true;
+  if (req === 'foodOrShop') return featureOn('food') || featureOn('shop');
+  return featureOn(req);
+}
+
+/** The tools this account sees: disabled modules are left out and Mounjaro is never mentioned when off. */
 export function listTools() {
   const mjOn = mounjaroOn();
-  return TOOLS.filter((t) => mjOn || !t.mounjaroOnly).map(({ run: _run, mounjaroOnly: _m, plainDescription, ...t }) => (!mjOn && plainDescription ? { ...t, description: plainDescription } : t));
+  return TOOLS.filter(toolVisible).map(({ run: _run, mounjaroOnly: _m, plainDescription, ...t }) => (!mjOn && plainDescription ? { ...t, description: plainDescription } : t));
 }
 
 /* ================================================================================================================

@@ -530,6 +530,10 @@ export type NudgeInput = {
   daysSinceLastShot?: number | null;
   /** Whether the account tracks Mounjaro (default true). Off: no shot nudges, and the under-eating ones never mention it. */
   onMounjaro?: boolean;
+  /** Whether the account tracks food/macros (default true). Off: skips calorie and protein nudges. */
+  trackFood?: boolean;
+  /** Whether the account tracks hydration (default true). Off: skips fluid reminders. */
+  trackHydration?: boolean;
   /** The day's supplements & medications (supplements.ts daySupplements): a slot with a reminder hour nudges once that hour has come. */
   supplements?: SupplementReminderItem[];
   /** Fluids so far today against the daily goal (ml). */
@@ -586,47 +590,51 @@ export function nudges(input: NudgeInput): Nudge[] {
   const proteinLeft = Math.round(t.proteinTarget - totals.proteinG);
 
   const onMj = input.onMounjaro !== false;
-  // 1. Several low days in a row (the strongest signal, shown first; on Mounjaro the usual cause).
-  const multi = multiDayCheck(input.date, input.previousDays, t);
-  if (multi.flagged) {
-    const parts: string[] = [];
-    if (multi.lowKcalDays) parts.push(`${multi.lowKcalDays} under ${fmt(t.lowKcalThreshold)} kcal`);
-    if (multi.lowProteinDays) parts.push(`${multi.lowProteinDays} under ${t.proteinMin} g protein`);
-    out.push({
-      id: 'multi-day-under',
-      level: 'alert',
-      title: `${multi.underDays} of the last ${multi.checkedDays} days were low`,
-      message: `${parts.join(', ')}. ${onMj ? 'On Mounjaro, eating' : 'Eating'} this little for several days raises the risk of losing muscle along with fat. Today, put protein first and aim for at least ${fmt(t.lowKcalThreshold)} kcal.`,
-    });
-  }
-
-  // 2. Late in the day and well behind.
-  if (localHour != null && localHour >= 16) {
-    const veryLowKcal = totals.kcal < t.lowKcalThreshold * 0.5;
-    const lowProtein = totals.proteinG < t.proteinMin * 0.6;
-    const eveningLowKcal = localHour >= 20 && totals.kcal < t.lowKcalThreshold;
-    if (veryLowKcal || lowProtein || eveningLowKcal) {
+  const trackFood = input.trackFood !== false;
+  const trackHydration = input.trackHydration !== false;
+  if (trackFood) {
+    // 1. Several low days in a row (the strongest signal, shown first; on Mounjaro the usual cause).
+    const multi = multiDayCheck(input.date, input.previousDays, t);
+    if (multi.flagged) {
+      const parts: string[] = [];
+      if (multi.lowKcalDays) parts.push(`${multi.lowKcalDays} under ${fmt(t.lowKcalThreshold)} kcal`);
+      if (multi.lowProteinDays) parts.push(`${multi.lowProteinDays} under ${t.proteinMin} g protein`);
       out.push({
-        id: 'late-day-low-intake',
-        level: veryLowKcal || lowProtein ? 'alert' : 'warn',
-        title: 'Still a lot left to eat today',
-        message: `You're at ${fmt(totals.kcal)} kcal and ${Math.round(totals.proteinG)} g protein. ${onMj ? 'Mounjaro can quiet your appetite, so go' : 'Go'} protein-first: an easy shake, skyr or quark gets you closer without feeling stuffed.`,
-        suggestions: quickProteinSuggestions(input.foods, input.now, Math.max(0, proteinLeft)),
+        id: 'multi-day-under',
+        level: 'alert',
+        title: `${multi.underDays} of the last ${multi.checkedDays} days were low`,
+        message: `${parts.join(', ')}. ${onMj ? 'On Mounjaro, eating' : 'Eating'} this little for several days raises the risk of losing muscle along with fat. Today, put protein first and aim for at least ${fmt(t.lowKcalThreshold)} kcal.`,
       });
     }
-  }
 
-  // 3. The protein gap itself, with one-tap ideas.
-  if (proteinLeft > 0) {
-    out.push({
-      id: 'protein-gap',
-      level: 'info',
-      title: `${proteinLeft}g protein left today`,
-      message: `${Math.round(totals.proteinG)} of ${t.proteinTarget} g so far. Protein is priority #1 for keeping muscle while losing fat.`,
-      suggestions: quickProteinSuggestions(input.foods, input.now, proteinLeft),
-    });
-  } else {
-    out.push({ id: 'protein-hit', level: 'success', title: 'Protein target hit', message: `${Math.round(totals.proteinG)} g of ${t.proteinTarget} g. Nice work.` });
+    // 2. Late in the day and well behind.
+    if (localHour != null && localHour >= 16) {
+      const veryLowKcal = totals.kcal < t.lowKcalThreshold * 0.5;
+      const lowProtein = totals.proteinG < t.proteinMin * 0.6;
+      const eveningLowKcal = localHour >= 20 && totals.kcal < t.lowKcalThreshold;
+      if (veryLowKcal || lowProtein || eveningLowKcal) {
+        out.push({
+          id: 'late-day-low-intake',
+          level: veryLowKcal || lowProtein ? 'alert' : 'warn',
+          title: 'Still a lot left to eat today',
+          message: `You're at ${fmt(totals.kcal)} kcal and ${Math.round(totals.proteinG)} g protein. ${onMj ? 'Mounjaro can quiet your appetite, so go' : 'Go'} protein-first: an easy shake, skyr or quark gets you closer without feeling stuffed.`,
+          suggestions: quickProteinSuggestions(input.foods, input.now, Math.max(0, proteinLeft)),
+        });
+      }
+    }
+
+    // 3. The protein gap itself, with one-tap ideas.
+    if (proteinLeft > 0) {
+      out.push({
+        id: 'protein-gap',
+        level: 'info',
+        title: `${proteinLeft}g protein left today`,
+        message: `${Math.round(totals.proteinG)} of ${t.proteinTarget} g so far. Protein is priority #1 for keeping muscle while losing fat.`,
+        suggestions: quickProteinSuggestions(input.foods, input.now, proteinLeft),
+      });
+    } else {
+      out.push({ id: 'protein-hit', level: 'success', title: 'Protein target hit', message: `${Math.round(totals.proteinG)} g of ${t.proteinTarget} g. Nice work.` });
+    }
   }
 
   // 4. Shot timing: appetite is usually lowest in the first days after the injection.
@@ -644,7 +652,7 @@ export function nudges(input: NudgeInput): Nudge[] {
   out.push(...supplementNudges(localHour, input.supplements));
 
   // 6. Fluids, late in the day (earlier in the days after a shot).
-  const water = hydrationNudge(localHour, input.hydration, d);
+  const water = trackHydration ? hydrationNudge(localHour, input.hydration, d) : null;
   if (water) out.push(water);
   return out;
 }

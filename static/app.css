@@ -729,6 +729,15 @@ input[type='number']::-webkit-inner-spin-button, input[type='number']::-webkit-o
 
 /* Features card with toggle switches */
 .st-feat-list { display: flex; flex-direction: column; gap: 10px; }
+.st-preset-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+.st-goal[hidden], .st-mini[hidden], .card[hidden] { display: none; }
 .st-feat-row {
   display: flex;
   align-items: center;

@@ -376,4 +376,38 @@ test('Health page shell and Shop feature flag (off by default, toggleable per ac
   const mjOff = await call('PATCH', '/api/me', { mounjaroEnabled: false });
   assert.equal(mjOff.status, 200);
   assert.equal(mjOff.data.features.mounjaro, false);
+
+  // Modular feature toggles: Gym-only mode suppresses food/hydration nudges and filters MCP tools.
+  const gymOnly = await call('PATCH', '/api/me', { features: { food: false, gym: true, body: false, health: false, hydration: false, shop: false, mounjaro: false } });
+  assert.equal(gymOnly.status, 200);
+  assert.deepEqual(gymOnly.data.features, { food: false, gym: true, body: false, health: false, hydration: false, shop: false, mounjaro: false });
+
+  // Cannot disable every core module at once.
+  const emptyCore = await call('PATCH', '/api/me', { features: { gym: false } });
+  assert.equal(emptyCore.status, 400);
+
+  // Dashboard in Gym-only mode emits no food or hydration nudges.
+  const dashGym = await call('GET', '/api/dashboard?date=2026-12-27&hour=21');
+  assert.equal(dashGym.status, 200);
+  for (const n of dashGym.data.nudges) assert.ok(!['protein-gap', 'protein-hit', 'late-day-low-intake', 'multi-day-under', 'hydration'].includes(n.id), `unexpected nudge ${n.id}`);
+
+  // MCP tools/list hides food/body/wearable/hydration/shop/mounjaro tools while keeping workouts.
+  const tok = (await call('POST', '/api/me/mcp-tokens', { label: 'GymOnlyTest' })).data.token;
+  const mcpRes = await fetch(`${srv.base}/api/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${tok}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+  });
+  const names = ((await mcpRes.json()) as any).result.tools.map((t: any) => t.name);
+  assert.ok(names.includes('recomp_get_workouts'));
+  assert.ok(!names.includes('recomp_log_food'));
+  assert.ok(!names.includes('recomp_get_metrics'));
+  assert.ok(!names.includes('recomp_get_wearable'));
+  assert.ok(!names.includes('recomp_get_hydration'));
+  assert.ok(!names.includes('recomp_get_shopping_list'));
+  assert.ok(!names.includes('recomp_get_mounjaro'));
+
+  // Restore defaults for any subsequent tests.
+  const restored = await call('PATCH', '/api/me', { features: { food: true, gym: true, body: true, health: true, hydration: true } });
+  assert.equal(restored.status, 200);
 });

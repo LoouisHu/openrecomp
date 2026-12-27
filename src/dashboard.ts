@@ -1,7 +1,7 @@
 /** The dashboard in one call, the weekly check-in, and the full data export. */
 import { type CheckinInput, checkinWeekEnds, mealTotals, nudges, rankProteinFoods, rankSavedMeals, weeklyCheckin, weeklyStats } from './analytics.ts';
 import { bodySeries, bodyStatus, currentEnergy, currentPace, getMetric, metricsBetween, mounjaroStatus, type Range } from './body.ts';
-import { all, mounjaroOn, TABLES } from './db.ts';
+import { all, featureOn, mounjaroOn, TABLES } from './db.ts';
 import { firstDay } from './first-day.ts';
 import { dayTotals, groupBySlot, intakeByDay, listFoods, listSavedMeals, logsForDay, usualFoods } from './food.ts';
 import { wearableCheckin, wearableDashboard } from './google-health.ts';
@@ -66,6 +66,8 @@ export function dashboard(date: string, range: Range, hour: number | null, now =
       now,
       daysSinceLastShot: mounjaro?.daysSinceLastShot ?? null,
       onMounjaro: mjOn,
+      trackFood: featureOn('food'),
+      trackHydration: featureOn('hydration'),
       supplements,
       hydration: { totalMl: hydration.totalMl, goalMl: hydration.goalMl },
     }),

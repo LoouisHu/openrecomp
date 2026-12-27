@@ -98,6 +98,12 @@ export default async function render(ctx) {
   }
   let s = settings;
   const inputs = new Map();
+  const featOn = (key, fallback = true) => (me?.features && key in me.features ? !!me.features[key] : fallback);
+  const foodOn = featOn('food', true);
+  const gymOn = featOn('gym', true);
+  const bodyOn = featOn('body', true);
+  const healthOn = featOn('health', true);
+  const hydrationOn = featOn('hydration', true);
 
   /** What the input holds, as the API wants it; undefined for a number that is not filled in. */
   const read = (key) => {
@@ -447,6 +453,23 @@ export default async function render(ctx) {
     return h('div', { class: 'st-goals' }, rangeRow(weightRow, { compact: true }), extraDetails);
   };
 
+  const rangeHidden = (target) => {
+    if (target === 'proteinTarget' || target === 'kcalTarget') return !foodOn;
+    if (target === 'stepsGoal') return !(healthOn || bodyOn);
+    return false;
+  };
+  const fieldHidden = (key) => {
+    if (key === 'lowKcalThreshold') return !foodOn;
+    if (key === 'hydrationGoalMl') return !hydrationOn;
+    return false;
+  };
+  const groupHidden = (title) => {
+    if (title === 'Daily targets') return !foodOn && !healthOn && !bodyOn && !hydrationOn;
+    if (title === 'Where you want to get' || title === 'Your baseline') return !bodyOn;
+    if (title === 'Training') return !gymOn;
+    return false;
+  };
+
   const form = h(
     'form',
     {
@@ -460,11 +483,33 @@ export default async function render(ctx) {
     GROUPS.map((g) => {
       const hasSteps = g.fields?.some(([k]) => k in STEP_META);
       const isBodyGoals = g.title === 'Where you want to get';
-      return card(
+      const el = card(
         { title: g.title, hint: g.hint },
-        g.ranges && (isBodyGoals ? renderBodyGoals(g.ranges) : h('div', { class: 'st-goals' }, g.ranges.map((r) => rangeRow(r)))),
-        g.fields && h('div', { class: [hasSteps ? 'st-mini-grid' : 'form-grid', g.ranges && 'st-more'] }, g.fields.map(numField)),
+        g.ranges &&
+          (isBodyGoals
+            ? renderBodyGoals(g.ranges)
+            : h(
+                'div',
+                { class: 'st-goals' },
+                g.ranges.map((r) => {
+                  const row = rangeRow(r);
+                  if (rangeHidden(r[4])) row.hidden = true;
+                  return row;
+                }),
+              )),
+        g.fields &&
+          h(
+            'div',
+            { class: [hasSteps ? 'st-mini-grid' : 'form-grid', g.ranges && 'st-more'] },
+            g.fields.map((f) => {
+              const node = numField(f);
+              if (fieldHidden(f[0])) node.hidden = true;
+              return node;
+            }),
+          ),
       );
+      if (groupHidden(g.title)) el.hidden = true;
+      return el;
     }),
     bar,
   );
@@ -536,7 +581,7 @@ export default async function render(ctx) {
   );
   ctx.root.replaceChildren(
     h('div', { class: 'page-head' }, h('h1', {}, 'Settings'), h('div', { class: 'sub' }, 'Dial in your targets — ranges shift along automatically.')),
-    h('div', { class: 'grid-2' }, h('div', { class: 'col' }, form), h('div', { class: 'col' }, featuresCard(ctx, me), supplementsCard(supps), googleHealthCard(gh), accountCard(ctx, me, build), passwordCard(me), tokensCard(tokens), isIos() ? iosCard() : androidCard(app?.android), dataCard)),
+    h('div', { class: 'grid-2' }, h('div', { class: 'col' }, form), h('div', { class: 'col' }, featuresCard(ctx, me), supplementsCard(supps), healthOn && googleHealthCard(gh), accountCard(ctx, me, build), passwordCard(me), tokensCard(tokens), isIos() ? iosCard() : androidCard(app?.android), dataCard)),
   );
   // A link such as /settings#supplements: the page is only there now.
   if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' });
@@ -861,26 +906,75 @@ function androidCard(android) {
 
 /* ---------------------------------------------------------------- features */
 
-/** Per-account optional modules (GLP-1 / Mounjaro, Shop & Pantry). */
+const CORE_MODULES = ['food', 'gym', 'body', 'health'];
+const FEATURE_PRESETS = [
+  { id: 'full', label: 'Full Recomp', features: { food: true, gym: true, body: true, health: true, hydration: true } },
+  { id: 'gym', label: 'Gym only', features: { food: false, gym: true, body: false, health: false, hydration: false, shop: false } },
+  { id: 'food', label: 'Food & Body', features: { food: true, gym: false, body: true, health: false, hydration: true } },
+];
+
+/** Per-account modular feature toggles + one-tap presets. */
 function featuresCard(ctx, me) {
-  const row = ({ key, feature, iconName, accent, title, desc, onMsg, offMsg }) => {
+  const cur = () => ({
+    food: me.features?.food !== false,
+    gym: me.features?.gym !== false,
+    body: me.features?.body !== false,
+    health: me.features?.health !== false,
+    hydration: me.features?.hydration !== false,
+    shop: !!me.features?.shop,
+    mounjaro: !!me.features?.mounjaro,
+  });
+  const saveFeatures = async (patchObj, message) => {
+    const updated = await patch('/api/me', { features: patchObj });
+    Object.assign(me, updated);
+    if (ctx.me) Object.assign(ctx.me, updated);
+    try {
+      localStorage.setItem('recomp.me', JSON.stringify(updated));
+    } catch {
+      /* ignore */
+    }
+    toast(message);
+    location.reload();
+  };
+
+  const state = cur();
+  const presetMatches = (p) => Object.entries(p.features).every(([k, v]) => state[k] === v);
+  const presetRow = h(
+    'div',
+    { class: 'st-preset-row' },
+    h('span', { class: 'st-band-label' }, 'Quick setup'),
+    h(
+      'div',
+      { class: 'st-band-chips' },
+      FEATURE_PRESETS.map((p) => {
+        const btn = h(
+          'button',
+          {
+            type: 'button',
+            class: ['st-band-chip', presetMatches(p) && 'is-active'],
+            onclick: () => busy(btn, () => saveFeatures(p.features, `${p.label} enabled`)),
+          },
+          p.label,
+        );
+        return btn;
+      }),
+    ),
+  );
+
+  const row = ({ feature, iconName, accent, title, desc, onMsg, offMsg }) => {
     const input = h('input', {
       type: 'checkbox',
       class: 'st-switch-in',
-      checked: !!me.features?.[feature],
+      checked: !!state[feature],
       onchange: async () => {
+        const next = { ...cur(), [feature]: input.checked };
+        if (!CORE_MODULES.some((k) => next[k])) {
+          input.checked = true;
+          return toast('Keep at least one core module on (Food, Gym, Body or Health)', { type: 'warn' });
+        }
         input.disabled = true;
         try {
-          const updated = await patch('/api/me', { [key]: input.checked });
-          Object.assign(me, updated);
-          if (ctx.me) Object.assign(ctx.me, updated);
-          try {
-            localStorage.setItem('recomp.me', JSON.stringify(updated));
-          } catch {
-            /* ignore */
-          }
-          toast(updated.features?.[feature] ? onMsg : offMsg);
-          location.reload();
+          await saveFeatures({ [feature]: input.checked }, input.checked ? onMsg : offMsg);
         } catch (err) {
           input.checked = !input.checked;
           toastError(err);
@@ -899,29 +993,73 @@ function featuresCard(ctx, me) {
   };
 
   return card(
-    { title: 'Features', hint: 'optional modules', id: 'features' },
+    { title: 'Features', hint: 'pick what you track', id: 'features' },
     h(
       'div',
       { class: 'st-feat-list' },
+      presetRow,
       row({
-        key: 'mounjaroEnabled',
-        feature: 'mounjaro',
-        iconName: 'syringe',
-        accent: 'mj',
-        title: 'GLP-1 / Mounjaro tracking',
-        desc: 'Log weekly shots (Mounjaro, Ozempic, Wegovy), injection sites, appetite and side-effect trends. Existing logs stay safe if switched off.',
-        onMsg: 'GLP-1 / Mounjaro tracking enabled',
-        offMsg: 'GLP-1 / Mounjaro tracking hidden (data kept)',
+        feature: 'food',
+        iconName: 'food',
+        accent: 'mint',
+        title: 'Food & Macros',
+        desc: 'Protein-first food log, barcode scanner, saved meals and calorie bands.',
+        onMsg: 'Food & Macros enabled',
+        offMsg: 'Food & Macros hidden (data kept)',
       }),
       row({
-        key: 'shopEnabled',
+        feature: 'gym',
+        iconName: 'gym',
+        accent: 'blue',
+        title: 'Gym & Lifting',
+        desc: 'A/B workouts, demo videos, rest timer, PRs and progressive overload.',
+        onMsg: 'Gym & Lifting enabled',
+        offMsg: 'Gym & Lifting hidden (data kept)',
+      }),
+      row({
+        feature: 'body',
+        iconName: 'scale',
+        accent: 'amber',
+        title: 'Body & Photos',
+        desc: 'Weigh-ins, 7-day trend average, measurements and progress photos.',
+        onMsg: 'Body & Photos enabled',
+        offMsg: 'Body & Photos hidden (data kept)',
+      }),
+      row({
+        feature: 'health',
+        iconName: 'heart',
+        accent: 'blue',
+        title: 'Health & Wearables',
+        desc: 'Steps, sleep, resting heart rate, HRV and Fitbit / Google Health sync.',
+        onMsg: 'Health & Wearables enabled',
+        offMsg: 'Health & Wearables hidden (data kept)',
+      }),
+      row({
+        feature: 'hydration',
+        iconName: 'drop',
+        accent: 'blue',
+        title: 'Hydration',
+        desc: 'One-tap daily water, coffee and drink tracker on Today.',
+        onMsg: 'Hydration enabled',
+        offMsg: 'Hydration hidden (data kept)',
+      }),
+      row({
         feature: 'shop',
         iconName: 'cart',
         accent: 'mint',
         title: 'Shop & Pantry',
-        desc: 'Show the grocery list and fridge/cupboard pantry tracker in the menu.',
+        desc: 'Grocery list and fridge/cupboard pantry tracker in the menu.',
         onMsg: 'Shop & Pantry shown in menu',
         offMsg: 'Shop & Pantry hidden from menu',
+      }),
+      row({
+        feature: 'mounjaro',
+        iconName: 'syringe',
+        accent: 'mj',
+        title: 'GLP-1 / Mounjaro',
+        desc: 'Weekly shots (Mounjaro, Ozempic, Wegovy), sites and appetite trends.',
+        onMsg: 'GLP-1 / Mounjaro tracking enabled',
+        offMsg: 'GLP-1 / Mounjaro tracking hidden (data kept)',
       }),
     ),
   );

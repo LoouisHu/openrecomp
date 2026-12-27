@@ -58,7 +58,7 @@ const requireAdmin = (ctx: Ctx): AccountUser => {
   return u;
 };
 /** /api/me: who is signed in and which features their account has. Fetched by the app on start. */
-const meView = (u: AccountUser) => ({ id: u.id, username: u.username, email: u.email, displayName: u.displayName, role: u.role, timeZone: u.timeZone, features: { mounjaro: u.mounjaroEnabled, shop: u.shopEnabled } });
+const meView = (u: AccountUser) => ({ id: u.id, username: u.username, email: u.email, displayName: u.displayName, role: u.role, timeZone: u.timeZone, features: u.features });
 
 /* ---------------- your account ---------------- */
 
@@ -75,6 +75,7 @@ api.patch('/api/me', async (ctx) => {
   if (has(b, 'timeZone')) patch.timeZone = b.timeZone;
   if (has(b, 'shopEnabled')) patch.shopEnabled = b.shopEnabled;
   if (has(b, 'mounjaroEnabled')) patch.mounjaroEnabled = b.mounjaroEnabled;
+  if (has(b, 'features')) patch.features = b.features;
   const u = accounts.updateUser(me(ctx).id, patch);
   ctx.user = u;
   return meView(u);
@@ -135,7 +136,7 @@ api.get('/api/admin/users', (ctx) => {
 api.post('/api/admin/users', async (ctx) => {
   const admin = requireAdmin(ctx);
   const b = await ctx.body();
-  const user = accounts.createUser({ username: b.username, email: b.email, displayName: b.displayName, role: b.role, mounjaroEnabled: b.mounjaroEnabled, shopEnabled: b.shopEnabled, timeZone: b.timeZone });
+  const user = accounts.createUser({ username: b.username, email: b.email, displayName: b.displayName, role: b.role, mounjaroEnabled: b.mounjaroEnabled, shopEnabled: b.shopEnabled, features: b.features, timeZone: b.timeZone });
   ensureUserInitialized(user, { isOwner: false });
   const link = await issueLink(admin, user, 'invite', b.sendEmail === undefined ? true : bool(b.sendEmail, 'sendEmail'));
   return created(ctx, { user: adminUserView(user, accounts.pendingInvites()), ...link });
@@ -145,7 +146,7 @@ api.patch('/api/admin/users/:id', async (ctx) => {
   requireAdmin(ctx);
   const b = await ctx.body();
   const patch: accounts.UserPatch = {};
-  for (const k of ['displayName', 'email', 'role', 'mounjaroEnabled', 'shopEnabled', 'active', 'timeZone'] as const) if (has(b, k)) patch[k] = b[k];
+  for (const k of ['displayName', 'email', 'role', 'mounjaroEnabled', 'shopEnabled', 'features', 'active', 'timeZone'] as const) if (has(b, k)) patch[k] = b[k];
   const u = accounts.updateUser(id(ctx.params.id, 'user'), patch);
   return adminUserView(u, accounts.pendingInvites());
 });

@@ -30,12 +30,12 @@ const ROUTES = [
 
 const SECTIONS = new Set(['', 'today', 'food', 'workouts', 'workout', 'body', 'metrics', 'progress', 'photos', 'mounjaro', 'health', 'shopping', 'pantry', 'checkin', 'settings', 'admin']);
 
-const TABS = [
+const ALL_TABS = [
   { nav: 'today', href: '/', label: 'Today', icon: 'home' },
-  { nav: 'food', href: '/food', label: 'Food', icon: 'food' },
-  { nav: 'gym', href: '/workouts', label: 'Gym', icon: 'gym' },
-  { nav: 'body', href: '/body', label: 'Body', icon: 'body' },
-  { nav: 'health', href: '/health', label: 'Health', icon: 'heart' },
+  { nav: 'food', href: '/food', label: 'Food', icon: 'food', feature: 'food' },
+  { nav: 'gym', href: '/workouts', label: 'Gym', icon: 'gym', feature: 'gym' },
+  { nav: 'body', href: '/body', label: 'Body', icon: 'body', feature: 'body' },
+  { nav: 'health', href: '/health', label: 'Health', icon: 'heart', feature: 'health' },
 ];
 /**
  * Who is signed in (GET /api/me): role and feature flags. Fetched here, never baked into the HTML shell (the service
@@ -74,6 +74,13 @@ if (me) {
   startOutbox(me.id);
   startDayStore(me.id);
 }
+
+const hasFeat = (key) => {
+  if (!key) return true;
+  if (!me?.features) return key !== 'shop' && key !== 'mounjaro';
+  return me.features[key] !== false;
+};
+const TABS = ALL_TABS.filter((t) => hasFeat(t.feature));
 
 const EXTRA = [
   ...(me?.features?.shop ? [{ nav: 'shop', href: '/shopping', label: 'Shop', icon: 'cart' }] : []),
@@ -247,9 +254,14 @@ async function render({ scroll = false } = {}) {
   const token = ++renderToken;
   runCleanups();
   const { route, params, path } = match(location.pathname);
-  // Mounjaro is a per-account feature: without it, its page goes to the Body log.
+  // Per-account feature guards: disabled modules fall back cleanly to Today (or Body for Mounjaro).
   if (route?.tab === 'mounjaro' && me && !me.features?.mounjaro) {
-    history.replaceState(null, '', '/body');
+    history.replaceState(null, '', hasFeat('body') ? '/body' : '/');
+    return render({ scroll });
+  }
+  const routeFeature = { food: 'food', gym: 'gym', body: 'body', health: 'health' }[route?.nav];
+  if (routeFeature && me && !hasFeat(routeFeature)) {
+    history.replaceState(null, '', '/');
     return render({ scroll });
   }
   current = route;

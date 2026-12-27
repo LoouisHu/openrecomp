@@ -17,7 +17,15 @@ after(() => srv.close());
 test('accounts: invite → own database, email login, password change, MCP token, admin guards, forgot password, Nightmail webhook', async () => {
   const admin = client(srv.base, await login(srv.base, 'dev'));
   const me = await admin('GET', '/api/me');
-  assert.deepEqual(me.data, { id: 1, username: 'admin', email: null, displayName: 'admin', role: 'admin', timeZone: 'Europe/Amsterdam', features: { mounjaro: true, shop: false } });
+  assert.deepEqual(me.data, {
+    id: 1,
+    username: 'admin',
+    email: null,
+    displayName: 'admin',
+    role: 'admin',
+    timeZone: 'Europe/Amsterdam',
+    features: { food: true, gym: true, body: true, health: true, hydration: true, mounjaro: true, shop: false },
+  });
   await admin('POST', '/api/food/log', { date: '2026-12-01', mealSlot: 'lunch', label: 'Admin shake', kcal: 250, proteinG: 50 });
 
   const created = await admin('POST', '/api/admin/users', { username: 'jane', email: 'jane@example.test', displayName: 'Jane Doe' });

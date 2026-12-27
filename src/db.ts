@@ -13,7 +13,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import type { AccountUser } from './accounts.ts';
+import type { AccountUser, FeatureKey } from './accounts.ts';
 import { config } from './config.ts';
 
 /** The owner's database file, as stored in users.db (db_file). */
@@ -517,9 +517,16 @@ export function currentUser(): AccountUser | undefined {
   return als.getStore()?.user;
 }
 
-/** Whether the active account tracks Mounjaro (an admin-only switch per account). Outside a request: on (the owner). */
+/** Whether the active account has a feature module enabled. Outside a request (owner default): all except shop. */
+export function featureOn(key: FeatureKey): boolean {
+  const u = currentUser();
+  if (u) return u.features[key];
+  return key !== 'shop';
+}
+
+/** Whether the active account tracks GLP-1 / Mounjaro. Outside a request: on (the owner). */
 export function mounjaroOn(): boolean {
-  return currentUser()?.mounjaroEnabled ?? true;
+  return featureOn('mounjaro');
 }
 
 /** The active database: the current account's, or the owner's outside a request. */

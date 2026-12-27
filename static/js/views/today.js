@@ -52,8 +52,13 @@ export const untickedSupplements = (items) =>
 
 export default async function render(ctx) {
   const date = ctx.today;
-  /** Mounjaro is a per-account feature (switched on by an admin). */
-  const mjOn = ctx.me ? !!ctx.me.features?.mounjaro : true;
+  const featOn = (key, fallback = true) => (ctx.me?.features && key in ctx.me.features ? !!ctx.me.features[key] : fallback);
+  const foodOn = featOn('food', true);
+  const gymOn = featOn('gym', true);
+  const bodyOn = featOn('body', true);
+  const healthOn = featOn('health', true);
+  const hydrationOn = featOn('hydration', true);
+  const mjOn = featOn('mounjaro', true);
   let d;
   let stepsAvg = null;
   /** The weigh-in card stays at the top for the rest of this visit once it was offered there. */
@@ -166,17 +171,17 @@ export default async function render(ctx) {
       },
       'Hide',
     );
-    const left = [f.numbers, f.foods, f.meal, f.workout].filter((x) => !x).length;
+    const allSteps = [
+      (foodOn || bodyOn) && [f.numbers, 'Set your numbers', 'Your weight and your own targets. What you see now are only examples.', { onclick: () => numbersSheet() }],
+      foodOn && [f.foods, 'Pick foods you often eat', 'Tap them in a list. From then on, logging one takes a single tap.', { href: '/food?starter=1' }],
+      foodOn && [f.meal, 'Log your first meal', 'A food from your list, a barcode, or just the calories and protein.', { href: '/food' }],
+      gymOn && [f.workout, 'Start a workout', 'Two full-body workouts are ready, with videos. Swap any exercise you like.', { href: '/workouts' }],
+    ].filter(Boolean);
+    if (!allSteps.length || allSteps.every(([done]) => done)) return null;
+    const left = allSteps.filter(([done]) => !done).length;
     return card(
       { title: `Welcome${ctx.me?.displayName ? `, ${ctx.me.displayName}` : ''}`, hint: `${left} to go`, action: hide, class: 'fs-card' },
-      h(
-        'div',
-        { class: 'fs-steps' },
-        step(f.numbers, 'Set your numbers', 'Your weight and your own targets. What you see now are only examples.', { onclick: () => numbersSheet() }),
-        step(f.foods, 'Pick foods you often eat', 'Tap them in a list. From then on, logging one takes a single tap.', { href: '/food?starter=1' }),
-        step(f.meal, 'Log your first meal', 'A food from your list, a barcode, or just the calories and protein.', { href: '/food' }),
-        step(f.workout, 'Start a workout', 'Two full-body workouts are ready, with videos. Swap any exercise you like.', { href: '/workouts' }),
-      ),
+      h('div', { class: 'fs-steps' }, allSteps.map((args) => step(...args))),
     );
   }
 
@@ -654,18 +659,25 @@ export default async function render(ctx) {
     const drawSupps = () => suppHost.replaceChildren(supplementChips({ date, items: d.supplements.items, onChange: syncSupps }) ?? supplementsEmpty());
     drawSupps();
 
+    const showWeight = bodyOn && !weighInOnTop;
+    const showSteps = healthOn || bodyOn;
     return card(
-      { title: 'Daily habits', action: h('a', { class: 'small', href: '/body' }, 'Body log', icon('chevronRight', 'shrink-0')) },
+      {
+        title: showWeight || showSteps ? 'Daily habits' : 'Supplements & medications',
+        action: bodyOn
+          ? h('a', { class: 'small', href: '/body' }, 'Body log', icon('chevronRight', 'shrink-0'))
+          : h('a', { class: 'small', href: '/settings#supplements' }, 'Manage', icon('chevronRight', 'shrink-0')),
+      },
       h(
         'div',
         { class: 'stack' },
-        !weighInOnTop && h('div', { class: 'label' }, 'Weight'),
-        !weighInOnTop && weightRow(),
-        !weighInOnTop && d.body.latest.date && h('div', { class: 'small muted num' }, d.metrics.weightKg != null ? `Saved for today · ${weightTrend()}` : `Last: ${fixed(d.body.latest.weightKg)} kg, ${ago(d.body.latest.date)}`),
-        h('div', { class: 'label' }, 'Steps'),
-        h('div', { class: 'steps-row' }, h('div', { class: 'input-unit' }, input, h('span', { class: 'unit' }, 'steps')), syncStepsBtn, bump(500), bump(1000)),
-        stepsInfo,
-        h('div', { class: 'label mt-1' }, 'Supplements & medications'),
+        showWeight && h('div', { class: 'label' }, 'Weight'),
+        showWeight && weightRow(),
+        showWeight && d.body.latest.date && h('div', { class: 'small muted num' }, d.metrics.weightKg != null ? `Saved for today · ${weightTrend()}` : `Last: ${fixed(d.body.latest.weightKg)} kg, ${ago(d.body.latest.date)}`),
+        showSteps && h('div', { class: 'label' }, 'Steps'),
+        showSteps && h('div', { class: 'steps-row' }, h('div', { class: 'input-unit' }, input, h('span', { class: 'unit' }, 'steps')), healthOn && syncStepsBtn, bump(500), bump(1000)),
+        showSteps && stepsInfo,
+        (showWeight || showSteps) && h('div', { class: 'label mt-1' }, 'Supplements & medications'),
         suppHost,
       ),
     );
@@ -839,7 +851,22 @@ export default async function render(ctx) {
   /* ---------------------------------------------------------------- page */
 
   function draw() {
-    weighInOnTop ??= weighInDue({ date, hour: hour(), todayKg: d.metrics.weightKg, lastDate: d.body.latest.date });
+    weighInOnTop ??= bodyOn && weighInDue({ date, hour: hour(), todayKg: d.metrics.weightKg, lastDate: d.body.latest.date });
+    const leftCards = [
+      bodyOn && weighInOnTop && weighInCard(),
+      firstDayCard(),
+      foodOn && hero(),
+      ...nudges(),
+    ].filter(Boolean);
+    const rightCards = [
+      mjOn && mounjaro(),
+      hydrationOn && hydration(),
+      healthOn && wearableCard({ data: d.wearable, onSync: refresh }),
+      gymOn && workout(),
+      habits(),
+    ].filter(Boolean);
+    // Keep columns balanced when food tracking is turned off (e.g. Gym-only mode).
+    if (!leftCards.length && rightCards.length > 1) leftCards.push(rightCards.shift());
     ctx.root.replaceChildren(
       h(
         'div',
@@ -852,9 +879,9 @@ export default async function render(ctx) {
       h(
         'div',
         { class: 'grid-2' },
-        h('div', { class: 'col' }, weighInOnTop && weighInCard(), firstDayCard(), hero(), ...nudges().filter(Boolean)),
-        h('div', { class: 'col' }, mounjaro(), hydration(), wearableCard({ data: d.wearable, onSync: refresh }), workout(), habits()),
-        progressCard(),
+        h('div', { class: 'col' }, ...leftCards),
+        h('div', { class: 'col' }, ...rightCards),
+        bodyOn && progressCard(),
       ),
     );
   }
