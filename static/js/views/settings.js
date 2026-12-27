@@ -1155,6 +1155,29 @@ function passwordCard(me) {
   return fold('Password', 'change it', form);
 }
 
+/** Ready-to-paste setup instruction for Claude Code, Codex, Cursor, T3 Code, etc. (uses live server URL). */
+function mcpSetupPrompt(mcpUrl, token = null) {
+  const url = mcpUrl || `${location.origin}/api/mcp`;
+  const authLine = token ? `Authorization: Bearer ${token}` : 'Authorization: Bearer <MY_TOKEN>';
+  const step1 = token
+    ? '1. Use the Bearer token above (keep it secret and never commit it to git).'
+    : `1. Ask me for my personal Open Recomp MCP token (starts with \`rcmp_\`, made under ${url.replace(/\/api\/mcp$/, '/settings')} → AI assistants). Keep it secret and never commit it anywhere.`;
+  return [
+    'Connect the Open Recomp MCP server to my AI assistant setup.',
+    '',
+    'Details:',
+    '- Server name: openrecomp',
+    '- Transport: Streamable HTTP (stateless JSON-RPC POST, no SSE)',
+    `- Endpoint URL: ${url}`,
+    `- Auth header: ${authLine}`,
+    '',
+    'Steps:',
+    step1,
+    `2. Add the \`openrecomp\` MCP server using native Streamable HTTP (URL + Bearer header) for this client. (If this client only supports stdio MCP servers, set up a tiny local bridge forwarding JSON-RPC POSTs with that Bearer header to ${url}.)`,
+    '3. Verify the connection by calling `tools/list` or `recomp_get_today` (or `recomp_get_workouts`) and confirm it returns my live data.',
+  ].join('\n');
+}
+
 /** Personal tokens for AI assistants (MCP): made here, shown once, revocable. */
 function tokensCard(data) {
   if (!data) return null;
@@ -1190,8 +1213,25 @@ function tokensCard(data) {
       ),
     );
   };
+  const copyPromptBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-outline btn-block',
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(mcpSetupPrompt(data.mcpUrl));
+          toast('AI setup prompt copied');
+        } catch {
+          toast('Could not access clipboard', { type: 'warn' });
+        }
+      },
+    },
+    icon('sparkles'),
+    'Copy AI setup prompt',
+  );
   const label = h('input', { type: 'text', maxlength: 60, placeholder: 'e.g. Claude', 'aria-label': 'Token name' });
-  const addBtn = h('button', { type: 'submit', class: 'btn' }, icon('plus'), 'New token');
+  const addBtn = h('button', { type: 'submit', class: 'btn btn-primary' }, icon('plus'), 'New token');
   const form = h(
     'form',
     {
@@ -1203,7 +1243,7 @@ function tokensCard(data) {
           tokens = [{ id: r.id, label: r.label, createdAt: r.createdAt, lastUsedAt: r.lastUsedAt, revokedAt: null }, ...tokens];
           label.value = '';
           paint();
-          showToken(r);
+          showToken({ ...r, mcpUrl: r.mcpUrl || data.mcpUrl });
         });
       },
     },
@@ -1217,7 +1257,8 @@ function tokensCard(data) {
     h(
       'div',
       { class: 'stack' },
-      h('p', { class: 'small muted' }, 'Let an AI assistant read and log your data: add ', h('code', {}, data.mcpUrl), ' as an MCP server with a token from here as the Bearer token.'),
+      h('p', { class: 'small muted' }, 'Let an AI assistant read and log your data: create a token below, then paste the setup prompt into Claude Code, Codex, Cursor, or any MCP client. Endpoint: ', h('code', {}, data.mcpUrl)),
+      copyPromptBtn,
       list,
       form,
     ),
@@ -1226,11 +1267,29 @@ function tokensCard(data) {
 
 function showToken(r) {
   const input = h('input', { type: 'text', class: 'token-value', value: r.token, readOnly: true, 'aria-label': 'Token', onfocus: (e) => e.currentTarget.select() });
-  const copyBtn = h(
+  const copyPromptBtn = h(
     'button',
     {
       type: 'button',
       class: 'btn btn-primary btn-block',
+      onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(mcpSetupPrompt(r.mcpUrl, r.token));
+          toast('AI setup prompt copied (includes token)');
+        } catch {
+          input.focus();
+          input.select();
+        }
+      },
+    },
+    icon('sparkles'),
+    'Copy AI setup prompt (with token)',
+  );
+  const copyBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn btn-block',
       onclick: async () => {
         try {
           await navigator.clipboard.writeText(r.token);
@@ -1242,9 +1301,19 @@ function showToken(r) {
       },
     },
     icon('copy'),
-    'Copy token',
+    'Copy token only',
   );
-  openSheet(`Token: ${r.label}`, h('div', { class: 'stack' }, h('p', { class: 'small muted' }, 'Copy it now: it is shown only once. Anyone with it can use your Recomp data.'), input, copyBtn));
+  openSheet(
+    `Token: ${r.label}`,
+    h(
+      'div',
+      { class: 'stack' },
+      h('p', { class: 'small muted' }, 'Shown once — anyone with this token can access your Open Recomp data. Paste the setup prompt straight into Claude Code, Codex, Cursor, or another agent.'),
+      input,
+      copyPromptBtn,
+      copyBtn,
+    ),
+  );
 }
 
 /** Reminders as a real notification, switched on per phone (src/reminders.ts, sw.js), and the hours for shot day and protein. */
