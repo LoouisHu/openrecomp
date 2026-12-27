@@ -368,4 +368,12 @@ test('Health page shell and Shop feature flag (off by default, toggleable per ac
   const meOff = await call('PATCH', '/api/me', { shopEnabled: false });
   assert.equal(meOff.status, 200);
   assert.equal(meOff.data.features.shop, false);
+
+  const mjOn = await call('PATCH', '/api/me', { mounjaroEnabled: true });
+  assert.equal(mjOn.status, 200);
+  assert.equal(mjOn.data.features.mounjaro, true);
+
+  const mjOff = await call('PATCH', '/api/me', { mounjaroEnabled: false });
+  assert.equal(mjOff.status, 200);
+  assert.equal(mjOff.data.features.mounjaro, false);
 });

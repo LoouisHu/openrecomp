@@ -29,8 +29,7 @@ Install and self-host Open Recomp (https://github.com/SeanKuipers/openrecomp) fo
   makes reset links, enables/disables accounts, gives or takes admin rights and switches **Mounjaro** per account.
 - **Forgot password** (`/forgot-password`): a 30-minute single-use reset link by email; the answer never says
   whether an account exists.
-- **Mounjaro is admin-only and per account**: off for new accounts. While off, its API answers 403, the dashboard,
-  nudges, check-in, MCP tools/prompts and the app hide it, and logged shots stay untouched for when it is back on.
+- **GLP-1 / Mounjaro tracking is optional and per account**: off for new accounts, toggleable in Settings → Features (or by an admin in `/admin`). While off, its API answers 403, the dashboard, nudges, check-in, MCP tools/prompts and the app hide it, and logged shots stay untouched for when it is back on.
 - **Supplements & medications** are configured per account in Settings (presets, doses, Daily / AM+PM / custom
   slots, reminder hours, archive/restore). The owner's old creatine/magnesium/electrolytes/vitamin D3 ticks were
   migrated into it with their history.

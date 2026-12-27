@@ -74,6 +74,7 @@ api.patch('/api/me', async (ctx) => {
   if (has(b, 'email')) patch.email = b.email;
   if (has(b, 'timeZone')) patch.timeZone = b.timeZone;
   if (has(b, 'shopEnabled')) patch.shopEnabled = b.shopEnabled;
+  if (has(b, 'mounjaroEnabled')) patch.mounjaroEnabled = b.mounjaroEnabled;
   const u = accounts.updateUser(me(ctx).id, patch);
   ctx.user = u;
   return meView(u);

@@ -196,7 +196,14 @@ export default async function render(ctx) {
     }
     if (targetKey === 'targetWeightKg') {
       const base = valOrSaved('baselineWeightKg');
-      return { text: typeof base === 'number' ? `${signed(t - base, ' kg')} vs baseline` : '', warn: false };
+      const bf = valOrSaved('targetBodyFatPct');
+      const parts = [];
+      if (typeof base === 'number') parts.push(`${signed(t - base, ' kg')} vs baseline`);
+      if (typeof bf === 'number' && bf > 0 && bf < 100) {
+        const lean = round2(t * (1 - bf / 100));
+        parts.push(`~${lean} kg lean at ${bf}% BF`);
+      }
+      return { text: parts.join(' · '), warn: false };
     }
     if (targetKey === 'targetBodyFatPct') {
       const base = valOrSaved('baselineBodyFatPct');
@@ -220,7 +227,8 @@ export default async function render(ctx) {
 
   const byHand = new Set(); // ends of a range typed in: those stay where they are
   /** One goal card: crisp primary target stepper + compact range pill with expandable Lowest/Highest & ± chips. */
-  function rangeRow([label, unit, step, low, target, high]) {
+  function rangeRow([label, unit, step, low, target, high], opts = {}) {
+    const compact = !!opts.compact;
     const meta = GOAL_META[target] ?? { icon: 'bolt', accent: 'mint', bump: step, bands: [], unitShort: unit };
     const minus = s[low] < 0 || target === 'targetWaistDeltaCm' ? { inputmode: 'text' } : {};
     const targetIn = makeInput(target, `${label}, target`, unit, step, { class: 'st-stepper-in', 'aria-label': `${label}, target (${unit})`, ...minus });
@@ -252,6 +260,27 @@ export default async function render(ctx) {
 
     const subEl = h('span', { class: 'st-goal-sub' });
     const bandText = h('span', { class: 'st-band-text' });
+    const syncBtn =
+      target === 'targetLeanMassKg'
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'st-sync-btn',
+              hidden: true,
+              onclick: () => {
+                const tw = valOrSaved('targetWeightKg');
+                const bf = valOrSaved('targetBodyFatPct');
+                if (typeof tw !== 'number' || typeof bf !== 'number') return;
+                const implied = round2(tw * (1 - bf / 100));
+                show(target, implied);
+                shiftBand();
+                drawBar();
+              },
+            },
+            '',
+          )
+        : null;
     const bandChips = meta.bands.map((d) =>
       h(
         'button',
@@ -293,7 +322,7 @@ export default async function render(ctx) {
         'aria-expanded': 'false',
         onclick: () => setOpen(drawer.hidden),
       },
-      h('span', {}, 'Adjust range'),
+      h('span', {}, compact ? 'Range' : 'Adjust range'),
       icon('chevronDown'),
     );
     const setOpen = (open) => {
@@ -301,12 +330,17 @@ export default async function render(ctx) {
       toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
       toggleBtn.classList.toggle('is-open', open);
     };
-    openers.set(low, () => setOpen(true));
-    openers.set(high, () => setOpen(true));
+    const openAll = () => {
+      opts.onOpenParent?.();
+      setOpen(true);
+    };
+    openers.set(low, openAll);
+    openers.set(high, openAll);
+    if (opts.onOpenParent) openers.set(target, opts.onOpenParent);
 
     const goalEl = h(
       'div',
-      { class: ['st-goal', `st-acc-${meta.accent}`], role: 'group', 'aria-label': label },
+      { class: ['st-goal', compact && 'st-goal-compact', `st-acc-${meta.accent}`], role: 'group', 'aria-label': label },
       h(
         'div',
         { class: 'st-goal-top' },
@@ -314,7 +348,7 @@ export default async function render(ctx) {
           'div',
           { class: 'st-goal-info' },
           h('span', { class: 'st-ico-dot' }, icon(meta.icon)),
-          h('div', { class: 'st-goal-titles' }, h('div', { class: 'st-goal-name' }, label), subEl),
+          h('div', { class: 'st-goal-titles' }, h('div', { class: 'st-goal-name' }, label), subEl, syncBtn),
         ),
         h(
           'div',
@@ -332,6 +366,15 @@ export default async function render(ctx) {
       const ctxInfo = goalContext(target);
       subEl.textContent = ctxInfo.text || unit;
       subEl.classList.toggle('is-warn', ctxInfo.warn);
+      if (syncBtn) {
+        const tw = valOrSaved('targetWeightKg');
+        const bf = valOrSaved('targetBodyFatPct');
+        const cur = valOrSaved(target);
+        const implied = typeof tw === 'number' && typeof bf === 'number' ? round2(tw * (1 - bf / 100)) : null;
+        const mismatch = implied !== null && typeof cur === 'number' && Math.abs(implied - cur) >= 1;
+        syncBtn.hidden = !mismatch;
+        if (mismatch) syncBtn.textContent = `Match weight & body fat (${implied} kg)`;
+      }
       const lo = valOrSaved(low);
       const t = valOrSaved(target);
       const hi = valOrSaved(high);
@@ -339,7 +382,7 @@ export default async function render(ctx) {
       const dLo = typeof lo === 'number' && typeof t === 'number' ? round2(t - lo) : null;
       const dHi = typeof hi === 'number' && typeof t === 'number' ? round2(hi - t) : null;
       const sym = dLo !== null && dHi !== null && Math.abs(dLo - dHi) < 0.001 ? ` · ±${dLo}` : '';
-      bandText.textContent = `Target zone ${lo} – ${hi}${u}${sym}`;
+      bandText.textContent = compact ? `±${dLo ?? ''} (${lo} – ${hi}${u})` : `Target zone ${lo} – ${hi}${u}${sym}`;
       const bad = typeof lo === 'number' && typeof hi === 'number' && typeof t === 'number' && (lo > hi || t < lo || t > hi);
       bandText.classList.toggle('is-warn', bad);
       for (const chip of bandChips) {
@@ -377,6 +420,33 @@ export default async function render(ctx) {
     drawBar();
   }
 
+  const renderBodyGoals = (ranges) => {
+    const [weightRow, ...extraRows] = ranges;
+    const extraSummary = h('span', { class: 'st-body-sum' });
+    const extraDetails = h(
+      'details',
+      { class: 'st-body-fold' },
+      h(
+        'summary',
+        {},
+        h('div', { class: 'st-body-fold-head' }, h('span', { class: 'st-body-fold-title' }, 'Body composition & waist'), extraSummary),
+        icon('chevronDown'),
+      ),
+      h(
+        'div',
+        { class: 'st-goals st-goals-nested' },
+        extraRows.map((r) => rangeRow(r, { compact: true, onOpenParent: () => (extraDetails.open = true) })),
+      ),
+    );
+    refreshers.push(() => {
+      const bf = valOrSaved('targetBodyFatPct');
+      const lbm = valOrSaved('targetLeanMassKg');
+      const w = valOrSaved('targetWaistDeltaCm');
+      extraSummary.textContent = `Body fat ${bf}% · Lean ${lbm} kg · Waist ${signed(w, ' cm')}`;
+    });
+    return h('div', { class: 'st-goals' }, rangeRow(weightRow, { compact: true }), extraDetails);
+  };
+
   const form = h(
     'form',
     {
@@ -389,9 +459,10 @@ export default async function render(ctx) {
     },
     GROUPS.map((g) => {
       const hasSteps = g.fields?.some(([k]) => k in STEP_META);
+      const isBodyGoals = g.title === 'Where you want to get';
       return card(
         { title: g.title, hint: g.hint },
-        g.ranges && h('div', { class: 'st-goals' }, g.ranges.map(rangeRow)),
+        g.ranges && (isBodyGoals ? renderBodyGoals(g.ranges) : h('div', { class: 'st-goals' }, g.ranges.map((r) => rangeRow(r)))),
         g.fields && h('div', { class: [hasSteps ? 'st-mini-grid' : 'form-grid', g.ranges && 'st-more'] }, g.fields.map(numField)),
       );
     }),
@@ -465,7 +536,7 @@ export default async function render(ctx) {
   );
   ctx.root.replaceChildren(
     h('div', { class: 'page-head' }, h('h1', {}, 'Settings'), h('div', { class: 'sub' }, 'Dial in your targets — ranges shift along automatically.')),
-    h('div', { class: 'grid-2' }, h('div', { class: 'col' }, form), h('div', { class: 'col' }, supplementsCard(supps), googleHealthCard(gh), accountCard(ctx, me, build), passwordCard(me), tokensCard(tokens), isIos() ? iosCard() : androidCard(app?.android), dataCard)),
+    h('div', { class: 'grid-2' }, h('div', { class: 'col' }, form), h('div', { class: 'col' }, featuresCard(ctx, me), supplementsCard(supps), googleHealthCard(gh), accountCard(ctx, me, build), passwordCard(me), tokensCard(tokens), isIos() ? iosCard() : androidCard(app?.android), dataCard)),
   );
   // A link such as /settings#supplements: the page is only there now.
   if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' });
@@ -788,6 +859,74 @@ function androidCard(android) {
   );
 }
 
+/* ---------------------------------------------------------------- features */
+
+/** Per-account optional modules (GLP-1 / Mounjaro, Shop & Pantry). */
+function featuresCard(ctx, me) {
+  const row = ({ key, feature, iconName, accent, title, desc, onMsg, offMsg }) => {
+    const input = h('input', {
+      type: 'checkbox',
+      class: 'st-switch-in',
+      checked: !!me.features?.[feature],
+      onchange: async () => {
+        input.disabled = true;
+        try {
+          const updated = await patch('/api/me', { [key]: input.checked });
+          Object.assign(me, updated);
+          if (ctx.me) Object.assign(ctx.me, updated);
+          try {
+            localStorage.setItem('recomp.me', JSON.stringify(updated));
+          } catch {
+            /* ignore */
+          }
+          toast(updated.features?.[feature] ? onMsg : offMsg);
+          location.reload();
+        } catch (err) {
+          input.checked = !input.checked;
+          toastError(err);
+        } finally {
+          input.disabled = false;
+        }
+      },
+    });
+    return h(
+      'label',
+      { class: ['st-feat-row', `st-acc-${accent}`] },
+      h('span', { class: 'st-ico-dot' }, icon(iconName)),
+      h('div', { class: 'st-feat-copy' }, h('span', { class: 'st-feat-title' }, title), h('span', { class: 'st-feat-desc' }, desc)),
+      h('span', { class: 'st-switch' }, input, h('span', { class: 'st-switch-track', 'aria-hidden': 'true' })),
+    );
+  };
+
+  return card(
+    { title: 'Features', hint: 'optional modules', id: 'features' },
+    h(
+      'div',
+      { class: 'st-feat-list' },
+      row({
+        key: 'mounjaroEnabled',
+        feature: 'mounjaro',
+        iconName: 'syringe',
+        accent: 'mj',
+        title: 'GLP-1 / Mounjaro tracking',
+        desc: 'Log weekly shots (Mounjaro, Ozempic, Wegovy), injection sites, appetite and side-effect trends. Existing logs stay safe if switched off.',
+        onMsg: 'GLP-1 / Mounjaro tracking enabled',
+        offMsg: 'GLP-1 / Mounjaro tracking hidden (data kept)',
+      }),
+      row({
+        key: 'shopEnabled',
+        feature: 'shop',
+        iconName: 'cart',
+        accent: 'mint',
+        title: 'Shop & Pantry',
+        desc: 'Show the grocery list and fridge/cupboard pantry tracker in the menu.',
+        onMsg: 'Shop & Pantry shown in menu',
+        offMsg: 'Shop & Pantry hidden from menu',
+      }),
+    ),
+  );
+}
+
 /* ---------------------------------------------------------------- account */
 
 /** Signed-in account: display name, email (for password resets), time zone; and sign out. */
@@ -797,30 +936,6 @@ function accountCard(ctx, me, build) {
   const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
   const listId = 'tz-list';
   const timeZone = h('input', { type: 'text', value: me.timeZone, list: listId, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
-  const shopToggle = h('input', {
-    type: 'checkbox',
-    checked: !!me.features?.shop,
-    onchange: async () => {
-      shopToggle.disabled = true;
-      try {
-        const updated = await patch('/api/me', { shopEnabled: shopToggle.checked });
-        Object.assign(me, updated);
-        if (ctx.me) Object.assign(ctx.me, updated);
-        try {
-          localStorage.setItem('recomp.me', JSON.stringify(updated));
-        } catch {
-          /* ignore */
-        }
-        toast(updated.features?.shop ? 'Shop & Pantry shown in menu' : 'Shop & Pantry hidden from menu');
-        location.reload();
-      } catch (err) {
-        shopToggle.checked = !shopToggle.checked;
-        toastError(err);
-      } finally {
-        shopToggle.disabled = false;
-      }
-    },
-  });
   const saveBtn = h('button', { type: 'submit', class: 'btn btn-block' }, icon('save'), 'Save account');
   const form = h(
     'form',
@@ -847,7 +962,6 @@ function accountCard(ctx, me, build) {
     field('Time zone', timeZone, 'Decides when your day starts for reminders and assistants.'),
     h('datalist', { id: listId }, zones.map((z) => h('option', { value: z }))),
     saveBtn,
-    h('label', { class: 'check small' }, shopToggle, 'Show Shop & Pantry in menu'),
   );
   return card(
     { title: 'Account' },
