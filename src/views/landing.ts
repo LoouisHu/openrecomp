@@ -33,6 +33,14 @@ const ICONS = {
   play: ico('<polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>'),
 };
 
+const AGENT_PROMPT = [
+  `Install and self-host Open Recomp (${REPO_URL}) for me.`,
+  '',
+  '1. Ask me where to run it (locally with Docker, on a VPS/Coolify, or behind my domain), my username/password, and my timezone.',
+  '2. Clone the repo, create .env from .env.example, generate RECOMP_SECRET (openssl rand -hex 32) and APP_PASSWORD_HASH (npm run hash-password), and set RECOMP_URL and RECOMP_TZ.',
+  '3. Run `docker compose up -d --build`, verify GET /api/health returns ok, and share my login URL plus how to connect my AI assistant via /api/mcp.',
+].join('\n');
+
 const DOCKER_SNIPPET = [
   'git clone https://github.com/SeanKuipers/openrecomp.git && cd openrecomp',
   'cp .env.example .env   # set APP_PASSWORD_HASH, RECOMP_SECRET, RECOMP_URL',
@@ -195,16 +203,26 @@ export function landingPage(): string {
               </div>
               <span class="lp-price">$0</span>
             </div>
-            <p class="lp-plan-desc">Run the complete multi-account server on your own VPS, home lab, or Coolify instance in under two minutes.</p>
+            <p class="lp-plan-desc">Paste one prompt into your AI coding agent and let it deploy the full multi-account server on your machine, VPS, or Coolify in under two minutes.</p>
             <ul class="lp-list">
               <li>${ICONS.check}<span>Full app, offline PWA &amp; Android TWA project</span></li>
               <li>${ICONS.check}<span>Unlimited accounts, each in its own SQLite file</span></li>
               <li>${ICONS.check}<span>Built-in MCP server, Google Health &amp; Nightmail support</span></li>
               <li>${ICONS.check}<span>100% data ownership with one-click JSON &amp; CSV exports</span></li>
             </ul>
-            <div class="lp-code-wrap">
-              <pre class="lp-code"><code id="lp-docker-cmd">${esc(DOCKER_SNIPPET)}</code></pre>
-              <button type="button" class="lp-copy" id="lp-copy-btn" aria-label="Copy Docker setup commands">${ICONS.copy}<span>Copy</span></button>
+            <div class="lp-prompt-box" data-mode="agent">
+              <div class="lp-prompt-bar">
+                <div class="lp-tabs" role="tablist" aria-label="Self-host install method">
+                  <button type="button" class="lp-tab is-active" id="lp-tab-agent" role="tab" aria-selected="true" aria-controls="lp-agent-prompt" data-target="agent">${ICONS.spark}<span>AI Agent</span></button>
+                  <button type="button" class="lp-tab" id="lp-tab-manual" role="tab" aria-selected="false" aria-controls="lp-docker-wrap" data-target="manual"><span>Manual</span></button>
+                </div>
+                <button type="button" class="lp-copy" id="lp-copy-btn" aria-label="Copy AI agent install prompt">${ICONS.copy}<span>Copy prompt</span></button>
+              </div>
+              <div class="lp-prompt-body">
+                <p class="lp-prompt-text" id="lp-agent-prompt" role="tabpanel" aria-labelledby="lp-tab-agent">${esc(AGENT_PROMPT)}</p>
+                <pre class="lp-code" id="lp-docker-wrap" role="tabpanel" aria-labelledby="lp-tab-manual" hidden><code id="lp-docker-cmd">${esc(DOCKER_SNIPPET)}</code></pre>
+              </div>
+              <p class="lp-prompt-hint" id="lp-prompt-hint">Paste into Claude Code, Codex, Cursor, or any coding agent.</p>
             </div>
             <a class="lp-btn lp-btn-secondary lp-btn-full" href="${esc(REPO_URL)}" target="_blank" rel="noopener noreferrer">Read setup guide on GitHub ↗</a>
           </article>

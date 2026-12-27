@@ -8,6 +8,18 @@ program length: targets are ongoing, editable milestones.
 
 Licensed under **GNU AGPLv3** — see [LICENSE](LICENSE).
 
+## Self-host with an AI agent
+
+Paste this into Claude Code, Codex, Cursor, or any coding agent:
+
+```text
+Install and self-host Open Recomp (https://github.com/SeanKuipers/openrecomp) for me.
+
+1. Ask me where to run it (locally with Docker, on a VPS/Coolify, or behind my domain), my username/password, and my timezone.
+2. Clone the repo, create .env from .env.example, generate RECOMP_SECRET (openssl rand -hex 32) and APP_PASSWORD_HASH (npm run hash-password), and set RECOMP_URL and RECOMP_TZ.
+3. Run `docker compose up -d --build`, verify GET /api/health returns ok, and share my login URL plus how to connect my AI assistant via /api/mcp.
+```
+
 - **Accounts.** Every account has its **own SQLite database file** and photo folder (`users.db` only knows who
   exists). The first account (the owner, an admin) is created on first start from `APP_PASSWORD_HASH` and keeps the
   original `recomp.db` and `photos/`, so a single-user install upgrades in place. Sign in with username **or** email.

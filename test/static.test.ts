@@ -157,6 +157,8 @@ test('/: public Open Recomp starter page while signed out, CSP-clean, and serves
   assert.equal(r.headers.get('x-frame-options'), 'DENY');
   const html = await r.text();
   assert.match(html, /Open Recomp/);
+  assert.match(html, /id="lp-agent-prompt"/);
+  assert.match(html, /Copy prompt/);
   assert.match(html, /<link rel="stylesheet" href="\/static\/landing\/landing\.css\?v=/);
   assert.match(html, /<script type="module" src="\/static\/landing\/landing\.js\?v=/);
   assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/, 'no inline <script>');

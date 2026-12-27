@@ -373,12 +373,69 @@
   text-align: center;
 }
 
-.lp-code-wrap {
-  position: relative;
+.lp-prompt-box {
   background: #080b10;
+  border: 1px solid rgba(45, 212, 168, 0.28);
+  border-radius: 14px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.lp-prompt-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.025);
+  border-bottom: 1px solid var(--border);
+}
+.lp-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 9px;
+  background: rgba(11, 14, 19, 0.85);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 14px 72px 14px 14px;
+}
+.lp-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.lp-tab .lp-ico { width: 13px; height: 13px; color: var(--protein); }
+.lp-tab:hover { color: var(--text); }
+.lp-tab.is-active {
+  background: var(--elev);
+  color: var(--text);
+}
+.lp-prompt-body {
+  padding: 14px 16px;
+}
+.lp-prompt-text {
+  margin: 0;
+  white-space: pre-line;
+  font-size: 0.84rem;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+.lp-prompt-hint {
+  margin: 0;
+  padding: 8px 16px 10px;
+  border-top: 1px solid rgba(36, 45, 63, 0.65);
+  font-size: 0.78rem;
+  color: var(--faint);
 }
 .lp-code {
   margin: 0;
@@ -390,24 +447,23 @@
 }
 .lp-code code { background: none; padding: 0; color: inherit; }
 .lp-copy {
-  position: absolute;
-  top: 10px;
-  right: 10px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 11px;
   border-radius: 8px;
-  background: var(--elev);
-  border: 1px solid var(--border-strong);
-  color: var(--text-2);
+  background: var(--protein-soft);
+  border: 1px solid rgba(45, 212, 168, 0.35);
+  color: var(--protein);
   font-size: 0.78rem;
-  font-weight: 600;
+  font-weight: 650;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 .lp-copy .lp-ico { width: 14px; height: 14px; }
-.lp-copy:hover { background: var(--elev-2); color: var(--text); }
+.lp-copy:hover { background: var(--protein); color: var(--protein-ink); border-color: var(--protein); }
+.lp-copy.is-copied { background: var(--protein); color: var(--protein-ink); border-color: var(--protein); }
 
 /* ---- footer ---- */
 .lp-footer {
