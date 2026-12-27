@@ -1,8 +1,9 @@
 /** Workout templates (A/B…), sessions, sets, cardio, and progressive overload against the previous session. */
 import { bests, defaultIncrement, e1rm, isWorkingSet, liftTrends, nextTemplate, progression, sessionMetrics, type Bests, type ExerciseTarget, type Progression, type SetLite } from './analytics.ts';
 import { all, get, run, toApi, tx, type Param } from './db.ts';
+import { EXERCISE_CATEGORIES, EXERCISE_EQUIPMENT, EXERCISE_LIBRARY, resolveScheduleDay, SCHEDULE_BY_ID, WORKOUT_SCHEDULES } from './exercise-catalog.ts';
 import { badRequest, bool, day, has, HttpError, int, notFound, numOrNull, intOrNull, oneOf, str } from './http.ts';
-import { getSettings } from './settings.ts';
+import { getSettings, updateSettings } from './settings.ts';
 import { addDays, daysBetween, localDay, nowIso, weekStart } from './time.ts';
 
 export type Template = { id: number; code: string; name: string; sortOrder: number; active: boolean };
@@ -155,6 +156,79 @@ export function updateTemplate(id: number, body: Record<string, unknown>) {
 
 export function deleteTemplate(id: number): void {
   if (!run('DELETE FROM workout_templates WHERE id = ?', id).changes) throw notFound('no such template');
+}
+
+/* ---------------- exercise library & curated schedules ---------------- */
+
+/** The built-in exercise library and curated workout schedules, with in-app embed URLs ready. */
+export function workoutCatalog() {
+  return {
+    categories: EXERCISE_CATEGORIES,
+    equipment: EXERCISE_EQUIPMENT,
+    exercises: EXERCISE_LIBRARY.map((e) => ({ ...e, videoEmbedUrl: videoEmbedUrl(e.videoUrl ?? '') })),
+    schedules: WORKOUT_SCHEDULES.map((s) => ({
+      ...s,
+      days: s.days.map((d) => {
+        const resolved = resolveScheduleDay(d);
+        return {
+          ...resolved,
+          exercises: resolved.exercises.map((ex) => ({ ...ex, videoEmbedUrl: videoEmbedUrl(ex.videoUrl ?? '') })),
+        };
+      }),
+    })),
+  };
+}
+
+/**
+ * Applies a curated schedule to the current account's workout templates. Past sessions and exercise history are
+ * untouched (`workout_sessions.template_id` is ON DELETE SET NULL and history matches by exercise name).
+ */
+export function applySchedule(scheduleId: string, body: Record<string, unknown> = {}) {
+  const schedule = SCHEDULE_BY_ID.get(scheduleId);
+  if (!schedule) throw notFound('no such schedule');
+  const mode = oneOf(body.mode ?? 'replace', 'mode', ['replace', 'add'] as const);
+  const updateWeeklyGoal = body.updateWeeklyGoal === undefined ? false : bool(body.updateWeeklyGoal, 'updateWeeklyGoal');
+  const resolvedDays = schedule.days.map(resolveScheduleDay);
+  tx(() => {
+    if (mode === 'replace') run('DELETE FROM workout_templates');
+    let nextOrder = Number(get<{ n: number | null }>('SELECT MAX(sort_order) AS n FROM workout_templates')?.n ?? -1) + 1;
+    const usedCodes = new Set(all<{ code: string }>('SELECT code FROM workout_templates').map((r) => r.code.toUpperCase()));
+    const pickCode = (base: string) => {
+      if (!usedCodes.has(base.toUpperCase())) return base;
+      for (let n = 2; n < 99; n++) {
+        const candidate = `${base.slice(0, 10)}${n}`;
+        if (!usedCodes.has(candidate.toUpperCase())) return candidate;
+      }
+      return `${base.slice(0, 8)}${Date.now() % 1000}`;
+    };
+    for (const dayPlan of resolvedDays) {
+      const code = pickCode(dayPlan.code);
+      usedCodes.add(code.toUpperCase());
+      const { lastInsertRowid: templateId } = run('INSERT INTO workout_templates (code, name, sort_order, active) VALUES (?, ?, ?, 1)', code, dayPlan.name, nextOrder++);
+      dayPlan.exercises.forEach((e, ei) => {
+        run(
+          'INSERT INTO template_exercises (template_id, name, target_sets, rep_min, rep_max, rest_seconds, notes, video_url, how_to, increment_kg, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          templateId,
+          e.name,
+          e.targetSets,
+          e.repMin,
+          e.repMax,
+          e.restSeconds,
+          e.notes ?? '',
+          e.videoUrl ?? '',
+          e.howTo ?? '',
+          e.incrementKg ?? null,
+          ei,
+        );
+      });
+    }
+  });
+  if (updateWeeklyGoal) updateSettings({ workoutsPerWeek: schedule.daysPerWeek });
+  return {
+    schedule: { id: schedule.id, name: schedule.name, daysPerWeek: schedule.daysPerWeek },
+    mode,
+    templates: listTemplates(),
+  };
 }
 
 /** An http(s) link to a demo video, or '' to clear it. */

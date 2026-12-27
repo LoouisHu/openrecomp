@@ -232,6 +232,8 @@ api.post('/api/saved-meals/:id/log', async (ctx) => created(ctx, food.logSavedMe
 /* ---------------- workouts ---------------- */
 
 api.get('/api/workouts', (ctx) => ({ ...workouts.workoutsPageWithRecords(dateParam(ctx)), recentSets: workouts.recentSets(dateParam(ctx)) }));
+api.get('/api/workouts/catalog', () => workouts.workoutCatalog());
+api.post('/api/workouts/schedules/:id/apply', async (ctx) => workouts.applySchedule(ctx.params.id ?? '', await ctx.body()));
 api.get('/api/workouts/history', (ctx) => ({ history: workouts.history(Number(ctx.query.get('limit')) || 20) }));
 api.post('/api/workouts/templates', async (ctx) => created(ctx, workouts.createTemplate(await ctx.body())));
 api.patch('/api/workouts/templates/:id', async (ctx) => workouts.updateTemplate(id(ctx.params.id, 'template'), await ctx.body()));

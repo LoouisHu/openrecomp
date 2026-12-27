@@ -3,7 +3,7 @@
  * rep ranges, rest, increments) and look back at recent sessions.
  */
 import { addDays, del, get, patch, post } from '../api.js';
-import { buildQuery, busy, card, confirmTap, dateDay, empty, exerciseGuide, field, fmt, h, icon, numVal, openSheet, plural, relDay, toast, unitInput } from '../dom.js';
+import { buildQuery, busy, card, confirmTap, dateDay, empty, exerciseGuide, field, fmt, h, icon, numVal, openSheet, plural, relDay, toast, toastError, unitInput } from '../dom.js';
 import { loadGym, startWorkout } from '../gym-store.js';
 import { balanceCard, muscleStrip } from '../muscles.js';
 import { openTrend, strengthCard } from '../strength.js';
@@ -167,6 +167,391 @@ export default async function render(ctx) {
     const b = h('button', { type: 'button', class: 'chip chip-add' }, icon('plus'), 'Empty workout');
     b.addEventListener('click', () => start(null, b));
     return b;
+  }
+
+  let catalogCache = null;
+  async function loadCatalog() {
+    if (catalogCache) return catalogCache;
+    catalogCache = await get('/api/workouts/catalog');
+    return catalogCache;
+  }
+
+  /** Exercise detail sheet (reused by both the Exercise Library and Schedule previews). */
+  function openExercisePreview(ex, targetTemplate = null) {
+    const activeTemplates = data.templates.filter((t) => t.active);
+    const tplList = activeTemplates.length ? activeTemplates : data.templates;
+    const sel =
+      !targetTemplate && tplList.length
+        ? h('select', { 'aria-label': 'Target template' }, tplList.map((t) => h('option', { value: t.id }, `${t.code} · ${t.name}`)))
+        : null;
+    const addBtn =
+      targetTemplate || tplList.length
+        ? h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-primary',
+              onclick: () =>
+                busy(addBtn, async () => {
+                  const tid = targetTemplate ? targetTemplate.id : Number(sel.value);
+                  const tName = targetTemplate ? targetTemplate.name : tplList.find((x) => x.id === tid)?.name ?? 'template';
+                  const body = {
+                    name: ex.name,
+                    targetSets: ex.targetSets,
+                    repMin: ex.repMin,
+                    repMax: ex.repMax,
+                    restSeconds: ex.restSeconds,
+                    notes: ex.notes ?? '',
+                    videoUrl: ex.videoUrl ?? '',
+                    howTo: ex.howTo ?? '',
+                    ...(ex.incrementKg != null ? { incrementKg: ex.incrementKg } : {}),
+                  };
+                  await post(`/api/workouts/templates/${tid}/exercises`, body);
+                  toast(`${ex.name} added to ${tName}`);
+                  await reload();
+                }),
+            },
+            icon('plus'),
+            targetTemplate ? `Add to ${targetTemplate.name}` : 'Add to template',
+          )
+        : null;
+    const sheet = openSheet(
+      ex.name,
+      h(
+        'div',
+        { class: 'stack' },
+        h(
+          'div',
+          { class: 'row wrap tight' },
+          ex.category && h('span', { class: 'badge kcal' }, ex.category),
+          ex.equipment && h('span', { class: 'badge' }, ex.equipment),
+          h('span', { class: 'small muted num' }, `${ex.targetSets} × ${ex.repMin}–${ex.repMax} · ${ex.restSeconds}s rest`),
+        ),
+        ex.notes && h('p', { class: 'small faint' }, ex.notes),
+        muscleStrip(ex.name),
+        exerciseGuide(ex),
+        addBtn && (sel ? h('div', { class: 'gy-lib-add-bar' }, sel, addBtn) : addBtn),
+      ),
+    );
+    ctx.onCleanup(() => sheet.close.force());
+  }
+
+  /** Browse & search the 50+ built-in exercises with muscle maps, videos, how-to cues and 1-tap add. */
+  async function openLibrarySheet(targetTemplate = null) {
+    let cat;
+    try {
+      cat = await loadCatalog();
+    } catch (err) {
+      return toastError(err);
+    }
+    let query = '';
+    let category = 'All';
+    let equipment = 'All';
+    const expandedIds = new Set();
+
+    const searchIn = h('input', {
+      type: 'search',
+      placeholder: `Search ${cat.exercises.length} exercises…`,
+      'aria-label': 'Search exercises',
+      autocomplete: 'off',
+    });
+    const catRow = h('div', { class: 'chips scroll gy-lib-chips', role: 'group', 'aria-label': 'Muscle group' });
+    const eqRow = h('div', { class: 'chips scroll gy-lib-chips', role: 'group', 'aria-label': 'Equipment' });
+    const countEl = h('div', { class: 'tiny faint' });
+    const listEl = h('div', { class: 'gy-lib-list' });
+
+    const activeTemplates = data.templates.filter((t) => t.active);
+    const tplList = activeTemplates.length ? activeTemplates : data.templates;
+
+    const addExerciseTo = async (ex, tid, btn) => {
+      const tName = tplList.find((x) => x.id === tid)?.name ?? targetTemplate?.name ?? 'template';
+      await busy(btn, async () => {
+        const body = {
+          name: ex.name,
+          targetSets: ex.targetSets,
+          repMin: ex.repMin,
+          repMax: ex.repMax,
+          restSeconds: ex.restSeconds,
+          notes: ex.notes ?? '',
+          videoUrl: ex.videoUrl ?? '',
+          howTo: ex.howTo ?? '',
+          ...(ex.incrementKg != null ? { incrementKg: ex.incrementKg } : {}),
+        };
+        await post(`/api/workouts/templates/${tid}/exercises`, body);
+        toast(`${ex.name} added to ${tName}`);
+        await reload();
+      });
+    };
+
+    function paintFilters() {
+      catRow.replaceChildren(
+        ...['All', ...cat.categories].map((c) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: ['chip', category === c && 'on'],
+              onclick: () => {
+                category = c;
+                paintFilters();
+                paintList();
+              },
+            },
+            c,
+          ),
+        ),
+      );
+      eqRow.replaceChildren(
+        ...['All', ...cat.equipment].map((eq) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: ['chip', equipment === eq && 'on'],
+              onclick: () => {
+                equipment = eq;
+                paintFilters();
+                paintList();
+              },
+            },
+            eq === 'All' ? 'All equipment' : eq,
+          ),
+        ),
+      );
+    }
+
+    function paintList() {
+      const q = query.trim().toLowerCase();
+      const filtered = cat.exercises.filter((ex) => {
+        if (category !== 'All' && ex.category !== category) return false;
+        if (equipment !== 'All' && ex.equipment !== equipment) return false;
+        if (q && !`${ex.name} ${ex.category} ${ex.equipment} ${ex.notes ?? ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      countEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'exercise' : 'exercises'}`;
+      if (!filtered.length) {
+        listEl.replaceChildren(empty('search', 'No matching exercises', 'Try clearing a filter or searching another muscle group.'));
+        return;
+      }
+      listEl.replaceChildren(
+        ...filtered.map((ex) => {
+          const open = expandedIds.has(ex.id);
+          const head = h(
+            'button',
+            {
+              type: 'button',
+              class: 'gy-lib-head',
+              'aria-expanded': String(open),
+              onclick: () => {
+                if (open) expandedIds.delete(ex.id);
+                else expandedIds.add(ex.id);
+                paintList();
+              },
+            },
+            h(
+              'div',
+              { class: 'grow' },
+              h('div', { class: 'gy-lib-name' }, ex.name),
+              h('div', { class: 'gy-lib-meta' }, `${ex.category} · ${ex.equipment} · ${ex.targetSets} × ${ex.repMin}–${ex.repMax}`),
+            ),
+            ex.videoEmbedUrl && h('span', { class: 'badge protein gy-lib-vid', title: 'Includes demo video' }, icon('play'), 'Video'),
+            icon(open ? 'chevronUp' : 'chevronDown', 'gy-chev'),
+          );
+          if (!open) return h('div', { class: 'gy-lib-item' }, head);
+          const sel = !targetTemplate && tplList.length ? h('select', { 'aria-label': 'Add to template' }, tplList.map((t) => h('option', { value: t.id }, `${t.code} · ${t.name}`))) : null;
+          const addBtn =
+            targetTemplate || tplList.length
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'btn btn-primary btn-sm',
+                    onclick: () => addExerciseTo(ex, targetTemplate ? targetTemplate.id : Number(sel.value), addBtn),
+                  },
+                  icon('plus'),
+                  targetTemplate ? `Add to ${targetTemplate.name}` : 'Add',
+                )
+              : null;
+          return h(
+            'div',
+            { class: 'gy-lib-item open' },
+            head,
+            h(
+              'div',
+              { class: 'gy-lib-body stack' },
+              ex.notes && h('div', { class: 'tiny faint' }, ex.notes),
+              muscleStrip(ex.name),
+              exerciseGuide(ex),
+              addBtn && (sel ? h('div', { class: 'gy-lib-add-bar' }, sel, addBtn) : addBtn),
+            ),
+          );
+        }),
+      );
+    }
+
+    searchIn.addEventListener('input', () => {
+      query = searchIn.value;
+      paintList();
+    });
+    paintFilters();
+    paintList();
+
+    const sheet = openSheet(
+      targetTemplate ? `Add to ${targetTemplate.name}` : 'Exercise library',
+      h('div', { class: 'stack' }, searchIn, catRow, eqRow, countEl, listEl),
+    );
+    ctx.onCleanup(() => sheet.close.force());
+    searchIn.focus();
+  }
+
+  /** Browse curated workout schedules, preview every day & video, and apply in one tap. */
+  async function openSchedulesSheet() {
+    let cat;
+    try {
+      cat = await loadCatalog();
+    } catch (err) {
+      return toastError(err);
+    }
+    let dayFilter = 'all';
+    const openIds = new Set([cat.schedules[0]?.id]);
+    const filterRow = h('div', { class: 'chips scroll gy-lib-chips', role: 'group', 'aria-label': 'Days per week' });
+    const listEl = h('div', { class: 'stack' });
+
+    const filters = [
+      { id: 'all', label: 'All schedules' },
+      { id: '2', label: '2× / wk' },
+      { id: '3', label: '3× / wk' },
+      { id: '4', label: '4× / wk' },
+      { id: 'minimal', label: 'Dumbbells' },
+    ];
+
+    function paintFilters() {
+      filterRow.replaceChildren(
+        ...filters.map((f) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              class: ['chip', dayFilter === f.id && 'on'],
+              onclick: () => {
+                dayFilter = f.id;
+                paintFilters();
+                paintSchedules();
+              },
+            },
+            f.label,
+          ),
+        ),
+      );
+    }
+
+    let sheet;
+    function paintSchedules() {
+      const shown = cat.schedules.filter((s) => {
+        if (dayFilter === 'all') return true;
+        if (dayFilter === 'minimal') return /dumbbell/i.test(s.equipment);
+        return String(s.daysPerWeek) === dayFilter;
+      });
+      listEl.replaceChildren(
+        ...shown.map((sched) => {
+          const open = openIds.has(sched.id);
+          const head = h(
+            'button',
+            {
+              type: 'button',
+              class: 'gy-sched-head',
+              'aria-expanded': String(open),
+              onclick: () => {
+                if (open) openIds.delete(sched.id);
+                else openIds.add(sched.id);
+                paintSchedules();
+              },
+            },
+            h(
+              'div',
+              { class: 'grow' },
+              h('div', { class: 'row wrap tight' }, h('strong', {}, sched.name), h('span', { class: 'badge protein' }, sched.daysLabel)),
+              h('div', { class: 'small muted' }, `${sched.level} · ${sched.equipment} · ${plural(sched.days.length, 'day')}`),
+              h('div', { class: 'tiny faint' }, sched.tagline),
+            ),
+            icon(open ? 'chevronUp' : 'chevronDown', 'gy-chev'),
+          );
+          if (!open) return h('div', { class: 'gy-sched' }, head);
+
+          const syncGoal = h('input', { type: 'checkbox', checked: true });
+          const apply = (mode, btn) =>
+            busy(btn, async () => {
+              await post(`/api/workouts/schedules/${sched.id}/apply`, { mode, updateWeeklyGoal: syncGoal.checked });
+              openTemplates.clear();
+              toast(mode === 'replace' ? `Switched to ${sched.name}` : `Added ${sched.name} templates`);
+              sheet?.close();
+              await reload();
+            });
+          const replaceBtn = h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-primary grow',
+              onclick: confirmTap(() => apply('replace', replaceBtn), 'Replace templates?'),
+            },
+            icon('check'),
+            'Use this schedule',
+          );
+          const addBtn = h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-outline',
+              onclick: () => apply('add', addBtn),
+            },
+            icon('plus'),
+            'Add alongside',
+          );
+
+          return h(
+            'div',
+            { class: 'gy-sched open' },
+            head,
+            h(
+              'div',
+              { class: 'gy-sched-body stack' },
+              h('p', { class: 'small muted' }, sched.description),
+              ...sched.days.map((day) =>
+                h(
+                  'div',
+                  { class: 'gy-sched-day' },
+                  h('div', { class: 'gy-sched-day-head' }, h('span', { class: 'workout-badge gy-badge-xs' }, day.code), h('strong', {}, day.name)),
+                  h(
+                    'div',
+                    { class: 'gy-sched-exs' },
+                    day.exercises.map((ex) =>
+                      h(
+                        'button',
+                        { type: 'button', class: 'gy-sched-ex', onclick: () => openExercisePreview(ex) },
+                        h('span', { class: 'grow' }, ex.name),
+                        h('span', { class: 'tiny muted num' }, `${ex.targetSets}×${ex.repMin}–${ex.repMax}`),
+                        icon('play', 'gy-sched-play'),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              h('label', { class: 'check small' }, syncGoal, `Set weekly workout goal to ${sched.daysPerWeek}× / week`),
+              h('div', { class: 'row wrap' }, replaceBtn, addBtn),
+              h('p', { class: 'tiny faint' }, 'Replacing templates never deletes your past workouts, PRs or lift history.'),
+            ),
+          );
+        }),
+      );
+    }
+
+    paintFilters();
+    paintSchedules();
+    sheet = openSheet(
+      'Workout schedules',
+      h('div', { class: 'stack' }, h('p', { class: 'small muted' }, 'Pick a ready-made split with form videos and progression cues. Tap any exercise to preview its video and muscle map.'), filterRow, listEl),
+    );
+    ctx.onCleanup(() => sheet.close.force());
   }
 
   /* ---------------- templates ---------------- */
@@ -404,6 +789,16 @@ export default async function render(ctx) {
               'button',
               {
                 type: 'button',
+                class: 'btn btn-primary btn-sm',
+                onclick: () => openLibrarySheet(t),
+              },
+              icon('book'),
+              'From library',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
                 class: 'btn btn-outline btn-sm',
                 onclick: () => {
                   adding = t.id;
@@ -412,7 +807,7 @@ export default async function render(ctx) {
                 },
               },
               icon('plus'),
-              'Add exercise',
+              'Custom',
             ),
             h(
               'button',
@@ -585,6 +980,27 @@ export default async function render(ctx) {
     );
   }
 
+  function discoverBar() {
+    return h(
+      'div',
+      { class: 'gy-discover' },
+      h(
+        'button',
+        { type: 'button', class: 'gy-discover-btn', onclick: openSchedulesSheet },
+        h('span', { class: 'gy-disc-ico is-mint' }, icon('sparkles')),
+        h('span', { class: 'grow' }, h('strong', {}, 'Workout schedules'), h('span', { class: 'small muted' }, '8 ready-made splits')),
+        icon('chevronRight', 'gy-chev'),
+      ),
+      h(
+        'button',
+        { type: 'button', class: 'gy-discover-btn', onclick: () => openLibrarySheet(null) },
+        h('span', { class: 'gy-disc-ico is-blue' }, icon('book')),
+        h('span', { class: 'grow' }, h('strong', {}, 'Exercise library'), h('span', { class: 'small muted' }, '52 lifts with videos')),
+        icon('chevronRight', 'gy-chev'),
+      ),
+    );
+  }
+
   function draw() {
     expanded.clear();
     ctx.root.replaceChildren(...[
@@ -593,7 +1009,7 @@ export default async function render(ctx) {
       h(
         'div',
         { class: 'grid-2' },
-        h('div', { class: 'col' }, data.activeSession ? resumeCard() : nextCard(), videoCard(), strengthCard(data.strength)),
+        h('div', { class: 'col' }, data.activeSession ? resumeCard() : nextCard(), discoverBar(), videoCard(), strengthCard(data.strength)),
         h('div', { class: 'col' }, historyCard(), balanceCard(data.recentSets), h('div', { class: 'section-label' }, 'Templates'), data.templates.map(templateCard), newTemplate()),
       ),
     ].filter(Boolean));
