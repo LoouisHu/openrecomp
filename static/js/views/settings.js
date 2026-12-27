@@ -53,6 +53,26 @@ const RANGES = GROUPS.flatMap((g) => g.ranges ?? []);
 /** Fields that may be left empty. */
 const OPTIONAL = new Set(['baselineDate', 'baselineWaistCm']);
 
+/** Visual metadata for the target cards & stepper tiles (kept outside GROUPS so field-coverage tests stay exact). */
+const GOAL_META = {
+  proteinTarget: { icon: 'bolt', accent: 'mint', bump: 5, bands: [5, 10, 15, 20], unitShort: 'g' },
+  kcalTarget: { icon: 'flame', accent: 'blue', bump: 50, bands: [50, 100, 150, 200], unitShort: 'kcal' },
+  stepsGoal: { icon: 'steps', accent: 'mint', bump: 500, bands: [500, 1000, 1500, 2000], unitShort: '' },
+  targetWeightKg: { icon: 'scale', accent: 'blue', bump: 0.5, bands: [0.5, 1, 1.5, 2], unitShort: 'kg' },
+  targetBodyFatPct: { icon: 'body', accent: 'amber', bump: 0.5, bands: [0.5, 1, 1.5, 2], unitShort: '%' },
+  targetLeanMassKg: { icon: 'gym', accent: 'mint', bump: 0.5, bands: [0.5, 1, 1.5, 2], unitShort: 'kg' },
+  targetWaistDeltaCm: { icon: 'body', accent: 'mj', bump: 0.5, bands: [0.5, 1, 1.5, 2], unitShort: 'cm' },
+};
+const STEP_META = {
+  lowKcalThreshold: { icon: 'flame', accent: 'amber', bump: 50 },
+  hydrationGoalMl: { icon: 'drop', accent: 'blue', bump: 250 },
+  workoutsPerWeek: { icon: 'gym', accent: 'mint', bump: 1 },
+  progressionUpperKg: { icon: 'gym', accent: 'blue', bump: 0.5 },
+  progressionLowerKg: { icon: 'gym', accent: 'blue', bump: 1 },
+};
+const round2 = (n) => Math.round(n * 100) / 100;
+const signed = (n, u = '') => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(round2(n))}${u}`;
+
 const TABLES = ['food_logs', 'foods', 'saved_meals', 'saved_meal_items', 'daily_metrics', 'wearable_daily', 'body_measurements', 'mounjaro_logs', 'workout_sessions', 'workout_sets', 'workout_cardio', 'workout_templates', 'template_exercises', 'shopping_items', 'pantry_items', 'progress_photos', 'hydration_logs', 'supplements', 'supplement_slots', 'supplement_logs', 'settings'];
 
 /** A section that is seldom needed: one line until you open it. */
@@ -90,6 +110,13 @@ export default async function render(ctx) {
   const changes = () => Object.fromEntries([...inputs.keys()].map((key) => [key, read(key)]).filter(([key, v]) => v !== undefined && v !== s[key]));
 
   const names = {}; // key → what the screen calls it, for messages
+  const openers = new Map(); // hidden range key → callback to expand its drawer on validation error
+  const refreshers = []; // live context / band summary updaters
+
+  const valOrSaved = (key) => {
+    const v = read(key);
+    return typeof v === 'number' && !Number.isNaN(v) ? v : s[key];
+  };
   const makeInput = (key, name, unit, step, props) => {
     names[key] = name;
     const input =
@@ -102,23 +129,228 @@ export default async function render(ctx) {
     inputs.set(key, input);
     return input;
   };
+  const stepButton = (dir, label, fn) =>
+    h('button', { type: 'button', class: 'st-step-btn', 'aria-label': label, onclick: () => fn(dir) }, icon(dir < 0 ? 'minus' : 'plus'));
+
   const numField = ([key, label, unit, step, help]) => {
+    const sm = STEP_META[key];
+    if (sm) {
+      const input = makeInput(key, label, unit, step, { class: 'st-stepper-in', 'aria-label': `${label} (${unit})` });
+      const bump = (dir) => {
+        const cur = valOrSaved(key) ?? 0;
+        const next = Math.max(0, round2(cur + dir * sm.bump));
+        show(key, next);
+        drawBar();
+      };
+      const miniEl = h(
+        'div',
+        { class: ['st-mini', `st-acc-${sm.accent}`] },
+        h(
+          'div',
+          { class: 'st-mini-head' },
+          h('span', { class: 'st-ico-dot' }, icon(sm.icon)),
+          h('div', { class: 'st-mini-title' }, label),
+        ),
+        h(
+          'div',
+          { class: 'st-stepper' },
+          stepButton(-1, `Decrease ${label} by ${sm.bump} ${unit}`, bump),
+          h('div', { class: 'st-stepper-mid' }, input, h('span', { class: 'st-unit' }, unit)),
+          stepButton(1, `Increase ${label} by ${sm.bump} ${unit}`, bump),
+        ),
+        help && h('p', { class: 'st-mini-help' }, help),
+      );
+      refreshers.push(() => {
+        const v = read(key);
+        miniEl.classList.toggle('is-dirty', v !== undefined && v !== s[key]);
+      });
+      return miniEl;
+    }
     const input = makeInput(key, label, unit, step);
     return field(label, unit === 'date' ? input : h('div', { class: 'input-unit' }, input, h('span', { class: 'unit' }, unit)), help);
   };
 
+  /** Live human context under each goal name (macro share, delta from baseline, estimated km, etc.). */
+  function goalContext(targetKey) {
+    const t = valOrSaved(targetKey);
+    if (typeof t !== 'number') return { text: '', warn: false };
+    if (targetKey === 'proteinTarget') {
+      const kcal = valOrSaved('kcalTarget');
+      const tw = valOrSaved('targetWeightKg');
+      const parts = [];
+      if (kcal > 0) parts.push(`${Math.round(((t * 4) / kcal) * 100)}% of kcal`);
+      if (tw > 0) parts.push(`${(t / tw).toFixed(1)} g/kg goal`);
+      return { text: parts.join(' · '), warn: false };
+    }
+    if (targetKey === 'kcalTarget') {
+      const low = valOrSaved('kcalMin');
+      const floor = valOrSaved('lowKcalThreshold');
+      if (typeof floor === 'number' && typeof low === 'number' && floor >= low) {
+        return { text: `Floor (${floor}) is at or above range low`, warn: true };
+      }
+      return { text: typeof floor === 'number' ? `Safety floor ${floor} kcal` : '', warn: false };
+    }
+    if (targetKey === 'stepsGoal') {
+      return { text: `~${(t * 0.00078).toFixed(1)} km / day`, warn: false };
+    }
+    if (targetKey === 'targetWeightKg') {
+      const base = valOrSaved('baselineWeightKg');
+      return { text: typeof base === 'number' ? `${signed(t - base, ' kg')} vs baseline` : '', warn: false };
+    }
+    if (targetKey === 'targetBodyFatPct') {
+      const base = valOrSaved('baselineBodyFatPct');
+      return { text: typeof base === 'number' ? `${signed(t - base, '%')} vs baseline` : '', warn: false };
+    }
+    if (targetKey === 'targetLeanMassKg') {
+      const bw = valOrSaved('baselineWeightKg');
+      const bbf = valOrSaved('baselineBodyFatPct');
+      if (typeof bw === 'number' && typeof bbf === 'number') {
+        const baseLbm = round2(bw * (1 - bbf / 100));
+        return { text: `${signed(t - baseLbm, ' kg')} vs baseline (${baseLbm} kg)`, warn: false };
+      }
+      return { text: '', warn: false };
+    }
+    if (targetKey === 'targetWaistDeltaCm') {
+      const bw = valOrSaved('baselineWaistCm');
+      return { text: typeof bw === 'number' ? `→ ${round2(bw + t)} cm from ${bw} cm` : 'cm vs baseline', warn: false };
+    }
+    return { text: '', warn: false };
+  }
+
   const byHand = new Set(); // ends of a range typed in: those stay where they are
-  /** One row: lowest, target, highest. A new target takes its range along, as wide as it was. */
+  /** One goal card: crisp primary target stepper + compact range pill with expandable Lowest/Highest & ± chips. */
   function rangeRow([label, unit, step, low, target, high]) {
-    const minus = s[low] < 0 ? { inputmode: 'text' } : {}; // number pads on some phones have no minus
-    const cell = (key, name) => makeInput(key, `${label}, ${name}`, unit, step, { 'aria-label': `${label}, ${name} (${unit})`, ...minus });
-    const cells = [cell(low, 'lowest'), cell(target, 'target'), cell(high, 'highest')];
+    const meta = GOAL_META[target] ?? { icon: 'bolt', accent: 'mint', bump: step, bands: [], unitShort: unit };
+    const minus = s[low] < 0 || target === 'targetWaistDeltaCm' ? { inputmode: 'text' } : {};
+    const targetIn = makeInput(target, `${label}, target`, unit, step, { class: 'st-stepper-in', 'aria-label': `${label}, target (${unit})`, ...minus });
+    const lowIn = makeInput(low, `${label}, lowest`, unit, step, { 'aria-label': `${label}, lowest (${unit})`, ...minus });
+    const highIn = makeInput(high, `${label}, highest`, unit, step, { 'aria-label': `${label}, highest (${unit})`, ...minus });
+
+    const shiftBand = () => {
+      const cur = read(target);
+      if (typeof cur !== 'number' || Number.isNaN(cur)) return;
+      for (const key of [low, high]) if (!byHand.has(key)) show(key, round2(s[key] + cur - s[target]));
+    };
     for (const key of [low, high]) inputs.get(key).addEventListener('input', () => byHand.add(key));
-    inputs.get(target).addEventListener('change', () => {
-      for (const key of [low, high]) if (!byHand.has(key)) show(key, Math.round((s[key] + read(target) - s[target]) * 100) / 100);
+    targetIn.addEventListener('input', shiftBand);
+    targetIn.addEventListener('change', () => {
+      shiftBand();
       drawBar();
     });
-    return h('div', { class: 'st-range', role: 'group', 'aria-label': label }, h('div', { class: 'st-range-name' }, label, h('small', {}, unit)), cells);
+
+    const bumpTarget = (dir) => {
+      const cur = valOrSaved(target) ?? 0;
+      const next = round2(cur + dir * meta.bump);
+      show(target, target === 'targetWaistDeltaCm' ? next : Math.max(0, next));
+      shiftBand();
+      drawBar();
+    };
+
+    const subEl = h('span', { class: 'st-goal-sub' });
+    const bandText = h('span', { class: 'st-band-text' });
+    const bandChips = meta.bands.map((d) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'st-band-chip',
+          dataset: { band: String(d) },
+          onclick: () => {
+            const cur = valOrSaved(target) ?? 0;
+            const lo = round2(cur - d);
+            const hi = round2(cur + d);
+            show(low, target === 'targetWaistDeltaCm' ? lo : Math.max(0, lo));
+            show(high, hi);
+            byHand.add(low);
+            byHand.add(high);
+            drawBar();
+          },
+        },
+        `±${d}${meta.unitShort ? ` ${meta.unitShort}` : ''}`,
+      ),
+    );
+
+    const drawer = h(
+      'div',
+      { class: 'st-band-drawer', hidden: true },
+      meta.bands.length ? h('div', { class: 'st-band-presets' }, h('span', { class: 'st-band-label' }, 'Band width'), h('div', { class: 'st-band-chips' }, bandChips)) : null,
+      h(
+        'div',
+        { class: 'st-band-inputs' },
+        h('label', { class: 'st-band-field' }, h('span', {}, 'Lowest'), h('div', { class: 'input-unit' }, lowIn, h('span', { class: 'unit' }, meta.unitShort || unit))),
+        h('label', { class: 'st-band-field' }, h('span', {}, 'Highest'), h('div', { class: 'input-unit' }, highIn, h('span', { class: 'unit' }, meta.unitShort || unit))),
+      ),
+    );
+    const toggleBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'st-band-toggle',
+        'aria-expanded': 'false',
+        onclick: () => setOpen(drawer.hidden),
+      },
+      h('span', {}, 'Adjust range'),
+      icon('chevronDown'),
+    );
+    const setOpen = (open) => {
+      drawer.hidden = !open;
+      toggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      toggleBtn.classList.toggle('is-open', open);
+    };
+    openers.set(low, () => setOpen(true));
+    openers.set(high, () => setOpen(true));
+
+    const goalEl = h(
+      'div',
+      { class: ['st-goal', `st-acc-${meta.accent}`], role: 'group', 'aria-label': label },
+      h(
+        'div',
+        { class: 'st-goal-top' },
+        h(
+          'div',
+          { class: 'st-goal-info' },
+          h('span', { class: 'st-ico-dot' }, icon(meta.icon)),
+          h('div', { class: 'st-goal-titles' }, h('div', { class: 'st-goal-name' }, label), subEl),
+        ),
+        h(
+          'div',
+          { class: 'st-stepper' },
+          stepButton(-1, `Decrease ${label} by ${meta.bump} ${unit}`, bumpTarget),
+          h('div', { class: 'st-stepper-mid' }, targetIn, meta.unitShort && h('span', { class: 'st-unit' }, meta.unitShort)),
+          stepButton(1, `Increase ${label} by ${meta.bump} ${unit}`, bumpTarget),
+        ),
+      ),
+      h('div', { class: 'st-band-bar' }, bandText, toggleBtn),
+      drawer,
+    );
+
+    const refresh = () => {
+      const ctxInfo = goalContext(target);
+      subEl.textContent = ctxInfo.text || unit;
+      subEl.classList.toggle('is-warn', ctxInfo.warn);
+      const lo = valOrSaved(low);
+      const t = valOrSaved(target);
+      const hi = valOrSaved(high);
+      const u = meta.unitShort ? ` ${meta.unitShort}` : '';
+      const dLo = typeof lo === 'number' && typeof t === 'number' ? round2(t - lo) : null;
+      const dHi = typeof hi === 'number' && typeof t === 'number' ? round2(hi - t) : null;
+      const sym = dLo !== null && dHi !== null && Math.abs(dLo - dHi) < 0.001 ? ` · ±${dLo}` : '';
+      bandText.textContent = `Target zone ${lo} – ${hi}${u}${sym}`;
+      const bad = typeof lo === 'number' && typeof hi === 'number' && typeof t === 'number' && (lo > hi || t < lo || t > hi);
+      bandText.classList.toggle('is-warn', bad);
+      for (const chip of bandChips) {
+        const d = Number(chip.dataset.band);
+        chip.classList.toggle('is-active', dLo !== null && dHi !== null && Math.abs(dLo - d) < 0.001 && Math.abs(dHi - d) < 0.001);
+      }
+      const dirty = [low, target, high].some((k) => {
+        const v = read(k);
+        return v !== undefined && v !== s[k];
+      });
+      goalEl.classList.toggle('is-dirty', dirty);
+    };
+    refreshers.push(refresh);
+    refresh();
+    return goalEl;
   }
 
   const saveBtn = h('button', { type: 'submit', class: 'btn btn-primary btn-lg grow' });
@@ -131,6 +363,7 @@ export default async function render(ctx) {
     const changed = changes();
     const n = Object.keys(changed).length;
     for (const [key, input] of inputs) input.classList.toggle('st-changed', key in changed);
+    for (const fn of refreshers) fn();
     bar.hidden = !n;
     saveBtn.replaceChildren(icon('save'), `Save ${n === 1 ? '1 change' : `${n} changes`}`);
     if (!n) errorEl.hidden = true;
@@ -151,22 +384,23 @@ export default async function render(ctx) {
         busy(saveBtn, save);
       },
     },
-    GROUPS.map((g) =>
-      card(
+    GROUPS.map((g) => {
+      const hasSteps = g.fields?.some(([k]) => k in STEP_META);
+      return card(
         { title: g.title, hint: g.hint },
-        g.ranges && [
-          h('div', { class: 'st-range st-range-head', 'aria-hidden': 'true' }, h('span', {}), h('span', {}, 'Lowest'), h('span', {}, 'Target'), h('span', {}, 'Highest')),
-          g.ranges.map(rangeRow),
-        ],
-        g.fields && h('div', { class: ['form-grid', g.ranges && 'st-more'] }, g.fields.map(numField)),
-      ),
-    ),
+        g.ranges && h('div', { class: 'st-goals' }, g.ranges.map(rangeRow)),
+        g.fields && h('div', { class: [hasSteps ? 'st-mini-grid' : 'form-grid', g.ranges && 'st-more'] }, g.fields.map(numField)),
+      );
+    }),
     bar,
   );
+  // Refresh live goal context once all baseline & companion fields exist in `inputs`.
+  for (const fn of refreshers) fn();
 
   function fail(message, key) {
     errorEl.textContent = message;
     errorEl.hidden = false;
+    openers.get(key)?.();
     const input = inputs.get(key);
     if (input) {
       input.focus({ preventScroll: true });
@@ -227,7 +461,7 @@ export default async function render(ctx) {
     ),
   );
   ctx.root.replaceChildren(
-    h('div', { class: 'page-head' }, h('h1', {}, 'Settings'), h('div', { class: 'sub' }, 'Change a target and its range moves along.')),
+    h('div', { class: 'page-head' }, h('h1', {}, 'Settings'), h('div', { class: 'sub' }, 'Dial in your targets — ranges shift along automatically.')),
     h('div', { class: 'grid-2' }, h('div', { class: 'col' }, form), h('div', { class: 'col' }, supplementsCard(supps), googleHealthCard(gh), accountCard(ctx, me, build), passwordCard(me), tokensCard(tokens), isIos() ? iosCard() : androidCard(app?.android), dataCard)),
   );
   // A link such as /settings#supplements: the page is only there now.
